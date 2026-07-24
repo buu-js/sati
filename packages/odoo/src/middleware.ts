@@ -1,6 +1,6 @@
 import { createMiddleware } from "hono/factory"
-import { createOdooClient, DefaultModelMap, OdooModelMapBase } from "./client"
-import { OdooConfig } from "./types"
+import { createOdooClient } from "./client"
+import { OdooConfig, DefaultModelMap, OdooModelMapBase } from "./types"
 import { OdooError } from "./errors"
 import { HTTPException } from "hono/http-exception"
 import { type Context } from "hono"

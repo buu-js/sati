@@ -1,49 +1,18 @@
 import {
   AppAccess,
+  DefaultModelMap,
+  Domain,
   GroupDetail,
   OdooConfig,
   OdooFetchOptions,
   OdooLogin,
+  OdooModelMapBase,
   OdooParams,
   OdooResponse,
   OdooSession
 } from "./types"
 import { OdooError } from "./errors"
 import { assert } from "@buujs/sati-utils"
-
-export type OdooModelMapBase = Record<string, { read: any; write: any }>
-
-export type DefaultModelMap = Record<
-  string,
-  { read: Record<string, any>; write: Record<string, any> }
->
-
-// ---------------------------------------------------------------------------
-// Domain helpers
-// ---------------------------------------------------------------------------
-
-type DomainOperator =
-  | "="
-  | "!="
-  | ">"
-  | ">="
-  | "<"
-  | "<="
-  | "like"
-  | "not like"
-  | "ilike"
-  | "not ilike"
-  | "in"
-  | "not in"
-  | "child_of"
-  | "parent_of"
-  | "=like"
-  | "=ilike"
-
-type DomainLeaf<Read> = [keyof Read & string, DomainOperator, any]
-type DomainLogical = "&" | "|" | "!"
-
-export type Domain<Read> = Array<DomainLeaf<Read> | DomainLogical>
 
 // ---------------------------------------------------------------------------
 // Client

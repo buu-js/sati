@@ -1,3 +1,33 @@
+export type OdooModelMapBase = Record<string, { read: any; write: any }>
+
+export type DefaultModelMap = Record<
+  string,
+  { read: Record<string, any>; write: Record<string, any> }
+>
+
+export type DomainOperator =
+  | "="
+  | "!="
+  | ">"
+  | ">="
+  | "<"
+  | "<="
+  | "like"
+  | "not like"
+  | "ilike"
+  | "not ilike"
+  | "in"
+  | "not in"
+  | "child_of"
+  | "parent_of"
+  | "=like"
+  | "=ilike"
+
+export type DomainLeaf<Read> = [keyof Read & string, DomainOperator, any]
+export type DomainLogical = "&" | "|" | "!"
+
+export type Domain<Read> = Array<DomainLeaf<Read> | DomainLogical>
+
 export type OdooSession = {
   type: "session"
   cookie: string

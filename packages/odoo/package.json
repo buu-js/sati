@@ -1,6 +1,6 @@
 {
   "name": "@buujs/sati-odoo",
-  "version": "0.1.5-beta.3",
+  "version": "0.1.5-beta.4",
   "license": "MIT",
   "author": "Forte Zhuo",
   "repository": "github:buu-js/sati",
@@ -32,6 +32,16 @@
         "default": "./dist/generator.cjs"
       }
     },
+    "./zod": {
+      "import": {
+        "types": "./dist/zod.d.ts",
+        "default": "./dist/zod.js"
+      },
+      "require": {
+        "types": "./dist/zod.d.cts",
+        "default": "./dist/zod.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -47,10 +57,12 @@
   },
   "devDependencies": {
     "@buujs/sati-utils": "workspace:*",
-    "@types/node": "^22.20.1"
+    "@types/node": "^22.20.1",
+    "zod": "^4.4.3"
   },
   "peerDependencies": {
-    "@buujs/sati": "workspace:*"
+    "@buujs/sati": "workspace:*",
+    "zod": "^4.0.0"
   },
   "engines": {
     "node": ">=20"
