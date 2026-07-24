@@ -2,13 +2,14 @@ import { Hono } from "hono"
 import { createLogger } from "./logger"
 import { GracefulShutdown } from "./shutdown"
 import { ScheduleConfig, Scheduler } from "./scheduler"
+import { type Env as HonoEnv } from "hono"
 
 export interface Server {
   close: (callback?: (err?: Error) => void) => void
 }
-export type ServeFunction = (
+export type ServeFunction<Env extends HonoEnv> = (
   option: {
-    fetch: Hono["fetch"]
+    fetch: Hono<Env>["fetch"]
     port: number
     hostname: string
   },
@@ -19,7 +20,7 @@ export interface BootFactoryConfig {
   logger: ReturnType<typeof createLogger>
   scheduler: Scheduler
   gracefulShutdown: GracefulShutdown
-  serve: ServeFunction
+  serve: ServeFunction<HonoEnv>
 }
 
 export type BootConfig = {
@@ -37,7 +38,7 @@ export const createBoot = ({
   serve,
   gracefulShutdown
 }: BootFactoryConfig) => {
-  function boot(instance: Hono, config: BootConfig) {
+  function boot(instance: Hono<any>, config: BootConfig) {
     const { schedule } = config
     const server = serve(
       {

@@ -100,16 +100,14 @@ describe("Odoo Client", () => {
       const client = createOdooClient(mockConfig)
       client.setAuth({ cookie: "session_id=abc", username: "u", name: "U", uid: 2 })
 
-      const result = await client
-        .model("res.partner")
-        .findOne({ id: 1, fields: ["name"] })
-      expect(result).toEqual([{ id: 1, name: "Test" }])
+      const result = await client.model("res.partner").read({ id: 1, fields: ["name"] })
+      expect(result).toEqual({ id: 1, name: "Test" })
     })
 
     it("should reject exec calls before setAuth is called", async () => {
       const client = createOdooClient(mockConfig)
       await expect(
-        client.model("res.partner").findOne({ id: 1, fields: ["name"] })
+        client.model("res.partner").read({ id: 1, fields: ["name"] })
       ).rejects.toThrow(expect.objectContaining({ code: 401 }))
     })
   })
@@ -122,7 +120,12 @@ describe("Odoo Client", () => {
 
     it("should return the session object after setAuth()", () => {
       const client = createOdooClient(mockConfig)
-      client.setAuth({ cookie: "session_id=abc", username: "admin", name: "Admin", uid: 1 })
+      client.setAuth({
+        cookie: "session_id=abc",
+        username: "admin",
+        name: "Admin",
+        uid: 1
+      })
       expect(client.auth).toEqual({
         type: "session",
         cookie: "session_id=abc",
@@ -135,7 +138,12 @@ describe("Odoo Client", () => {
     it("should not be mutated after setAuth() is called", () => {
       const client = createOdooClient(mockConfig)
       client.setAuth({ cookie: "session_id=first", username: "u1", name: "U1", uid: 1 })
-      client.setAuth({ cookie: "session_id=second", username: "u2", name: "U2", uid: 2 })
+      client.setAuth({
+        cookie: "session_id=second",
+        username: "u2",
+        name: "U2",
+        uid: 2
+      })
       expect(client.auth).toMatchObject({ cookie: "session_id=second", uid: 2 })
     })
   })
@@ -149,7 +157,7 @@ describe("Odoo Client", () => {
 
     it("should throw 401 when client is not authenticated", async () => {
       const unauthModel = createOdooClient(mockConfig).model("res.partner")
-      await expect(unauthModel.findOne({ id: 1, fields: ["name"] })).rejects.toThrow(
+      await expect(unauthModel.read({ id: 1, fields: ["name"] })).rejects.toThrow(
         expect.objectContaining({ code: 401 })
       )
     })
@@ -199,12 +207,12 @@ describe("Odoo Client", () => {
       })
     })
 
-    describe("findOne()", () => {
-      it("should call the read RPC method with correct params", async () => {
+    describe("read()", () => {
+      it("should call the read RPC method and return the first result", async () => {
         const mockRecord = { id: 1, name: "Alice" }
         mockFetchSuccess([mockRecord])
 
-        const result = await resModel.findOne({ id: 1, fields: ["name"] })
+        const result = await resModel.read({ id: 1, fields: ["name"] })
 
         expect(fetchMock).toHaveBeenCalledWith(
           "https://mock-odoo.com/web/dataset/call_kw",
@@ -221,16 +229,16 @@ describe("Odoo Client", () => {
             })
           })
         )
-        expect(result).toEqual([mockRecord])
+        expect(result).toEqual(mockRecord)
       })
     })
 
-    describe("findMany()", () => {
+    describe("searchRead()", () => {
       it("should call the search_read RPC method with correct params", async () => {
         const mockRecords = [{ id: 1, name: "Alice" }]
         mockFetchSuccess(mockRecords)
 
-        const result = await resModel.findMany({
+        const result = await resModel.searchRead({
           domain: [["is_company", "=", "true"]],
           fields: ["name"],
           limit: 10
@@ -259,11 +267,11 @@ describe("Odoo Client", () => {
       })
     })
 
-    describe("update()", () => {
+    describe("write()", () => {
       it("should call the write RPC method with correct params", async () => {
         mockFetchSuccess(true)
 
-        const result = await resModel.update({ id: 1, body: { name: "Updated Name" } })
+        const result = await resModel.write({ id: 1, body: { name: "Updated Name" } })
 
         expect(fetchMock).toHaveBeenCalledWith(
           "https://mock-odoo.com/web/dataset/call_kw",
@@ -284,11 +292,11 @@ describe("Odoo Client", () => {
       })
     })
 
-    describe("remove()", () => {
+    describe("unlink()", () => {
       it("should call the unlink RPC method with correct params", async () => {
         mockFetchSuccess(true)
 
-        const result = await resModel.remove({ id: 1 })
+        const result = await resModel.unlink({ id: 1 })
 
         expect(fetchMock).toHaveBeenCalledWith(
           "https://mock-odoo.com/web/dataset/call_kw",

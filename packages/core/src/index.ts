@@ -6,7 +6,7 @@ import { ip } from "./middleware/ip"
 import { logger } from "./middleware/logger"
 import { rateLimiter } from "./middleware/rate-limiter"
 import { secureHeaders } from "hono/secure-headers"
-import type { MiddlewareHandler } from "hono"
+import type { Env as HonoEnv, MiddlewareHandler } from "hono"
 
 export interface MiddlewareFactory {
   compress: typeof compress
@@ -17,14 +17,14 @@ export interface MiddlewareFactory {
   rateLimiter: typeof rateLimiter
 }
 
-export interface CreateSatiOptions {
-  middlewares: (
-    m: MiddlewareFactory
-  ) => (MiddlewareHandler<any, any, any> | undefined)[]
+export interface CreateSatiOptions<Env extends HonoEnv = HonoEnv> {
+  middlewares: (m: MiddlewareFactory) => (MiddlewareHandler<Env> | undefined)[]
 }
 
-export function createSati(options: CreateSatiOptions) {
-  const instance = new Hono()
+export function createSati<Env extends HonoEnv = HonoEnv>(
+  options: CreateSatiOptions<Env>
+) {
+  const instance = new Hono<Env>()
 
   const m: MiddlewareFactory = {
     compress,

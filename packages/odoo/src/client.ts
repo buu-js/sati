@@ -11,13 +11,53 @@ import {
 import { OdooError } from "./errors"
 import { assert } from "@buujs/sati-utils"
 
-export const createOdooClient = (config: OdooConfig) => {
+export type OdooModelMapBase = Record<string, { read: any; write: any }>
+
+export type DefaultModelMap = Record<
+  string,
+  { read: Record<string, any>; write: Record<string, any> }
+>
+
+// ---------------------------------------------------------------------------
+// Domain helpers
+// ---------------------------------------------------------------------------
+
+type DomainOperator =
+  | "="
+  | "!="
+  | ">"
+  | ">="
+  | "<"
+  | "<="
+  | "like"
+  | "not like"
+  | "ilike"
+  | "not ilike"
+  | "in"
+  | "not in"
+  | "child_of"
+  | "parent_of"
+  | "=like"
+  | "=ilike"
+
+type DomainLeaf<Read> = [keyof Read & string, DomainOperator, any]
+type DomainLogical = "&" | "|" | "!"
+
+export type Domain<Read> = Array<DomainLeaf<Read> | DomainLogical>
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
+
+export const createOdooClient = <ModelMap extends OdooModelMapBase = DefaultModelMap>(
+  config: OdooConfig
+) => {
   const { host, dispatcher } = config
   let auth: OdooSession | OdooLogin | null = null
 
   async function odooFetch<T>(
     url: string,
-    { params, cookie, dispatcher }: OdooFetchOptions
+    { params, cookie, dispatcher: reqDispatcher }: OdooFetchOptions
   ) {
     const options = {
       method: "POST",
@@ -30,7 +70,7 @@ export const createOdooClient = (config: OdooConfig) => {
         method: "call",
         params
       }),
-      dispatcher
+      dispatcher: reqDispatcher ?? dispatcher
     }
 
     const response = await fetch(url, options)
@@ -44,11 +84,7 @@ export const createOdooClient = (config: OdooConfig) => {
 
   async function login({ login, password, db }: Omit<OdooLogin, "type">) {
     const { result, cookie } = (await odooFetch(`${host}/web/session/authenticate`, {
-      params: {
-        login,
-        password,
-        db
-      },
+      params: { login, password, db },
       dispatcher
     })) as { result: Record<string, any>; cookie?: string }
 
@@ -92,7 +128,7 @@ export const createOdooClient = (config: OdooConfig) => {
       const byCategory: Record<number, GroupDetail[]> = {}
 
       for (const g of groups) {
-        if (!g.category_id) continue // grup teknis tanpa app, skip
+        if (!g.category_id) continue // technical group without an app, skip
         const catId = g.category_id[0]
         ;(byCategory[catId] ??= []).push(g)
       }
@@ -138,96 +174,72 @@ export const createOdooClient = (config: OdooConfig) => {
       cookie: auth.cookie
     })
 
-    return result as Promise<T>
+    return result as T
   }
 
-  const create = async <T>(
-    model: string,
-    options: {
-      body: Record<string, any>
+  function model<M extends keyof ModelMap & string>(name: M) {
+    type Read = ModelMap[M]["read"]
+    type Write = ModelMap[M]["write"]
+
+    return {
+      read: async <F extends ReadonlyArray<keyof Read & string>>(options: {
+        id: number
+        fields: F
+      }): Promise<Pick<Read, F[number]>> => {
+        const result = await exec<Pick<Read, F[number]>[]>({
+          params: {
+            model: name,
+            method: "read",
+            args: [[options.id], options.fields as unknown as string[]]
+          }
+        })
+        return result[0]
+      },
+
+      searchRead: async <F extends ReadonlyArray<keyof Read & string>>(options: {
+        fields: F
+        domain?: Domain<Read>
+        limit?: number
+        order?: string
+        offset?: number
+      }): Promise<Pick<Read, F[number]>[]> =>
+        exec({
+          params: { model: name, method: "search_read", kwargs: options }
+        }),
+
+      create: async (options: { body: Partial<Write> }): Promise<number> =>
+        exec({
+          params: { model: name, method: "create", args: [options.body] }
+        }),
+
+      createMany: async (options: { body: Partial<Write>[] }): Promise<number[]> =>
+        exec({
+          params: { model: name, method: "create", args: [options.body] }
+        }),
+
+      write: async (options: { id: number; body: Partial<Write> }): Promise<boolean> =>
+        exec({
+          params: { model: name, method: "write", args: [[options.id], options.body] }
+        }),
+
+      writeMany: async (options: {
+        ids: number[]
+        body: Partial<Write>
+      }): Promise<boolean> =>
+        exec({
+          params: { model: name, method: "write", args: [options.ids, options.body] }
+        }),
+
+      unlink: async (options: { id: number }): Promise<boolean> =>
+        exec({
+          params: { model: name, method: "unlink", args: [[options.id]] }
+        }),
+
+      unlinkMany: async (options: { ids: number[] }): Promise<boolean> =>
+        exec({
+          params: { model: name, method: "unlink", args: [options.ids] }
+        })
     }
-  ) =>
-    await exec<T>({
-      params: {
-        model,
-        method: "create",
-        args: [options.body]
-      }
-    })
-
-  const findOne = async <T>(
-    model: string,
-    options: {
-      id: number
-      fields: string[]
-    }
-  ) =>
-    await exec<T>({
-      params: {
-        model,
-        method: "read",
-        args: [[options.id], options.fields]
-      }
-    })
-
-  const findMany = async <T>(
-    model: string,
-    options: {
-      fields: string[]
-      limit: number
-      domain: [string, string, string][]
-    }
-  ) =>
-    await exec<T>({
-      params: {
-        model,
-        method: "search_read",
-        kwargs: {
-          domain: options.domain,
-          fields: options.fields,
-          limit: options.limit
-        }
-      }
-    })
-
-  const update = async <T>(
-    model: string,
-    options: {
-      id: number
-      body: Record<string, any>
-    }
-  ) =>
-    await exec<T>({
-      params: {
-        model,
-        method: "write",
-        args: [[options.id], options.body]
-      }
-    })
-
-  const remove = async <T>(
-    model: string,
-    options: {
-      id: number
-    }
-  ) =>
-    await exec<T>({
-      params: {
-        model,
-        method: "unlink",
-        args: [[options.id]]
-      }
-    })
-
-  const methods = { create, findOne, findMany, update, remove }
-
-  type OdooClientMethods = {
-    [K in keyof typeof methods]: (typeof methods)[K] extends (
-      _: string,
-      ...args: infer O
-    ) => any
-      ? <T>(...args: O) => Promise<T>
-      : never
   }
 
   return {
@@ -236,13 +248,8 @@ export const createOdooClient = (config: OdooConfig) => {
     get auth() {
       return auth
     },
+    exec,
     setAuth,
-    model: (name: string) => {
-      const model = {} as any
-      Object.entries(methods).forEach(([key, fn]) => {
-        model[key] = (opt: any) => fn(name, opt)
-      })
-      return model as OdooClientMethods
-    }
+    model
   }
 }
