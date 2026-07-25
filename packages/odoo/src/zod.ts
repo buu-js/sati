@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { OdooModelMapBase, type Domain } from "@buujs/sati-odoo"
+import { OdooModelMapBase, type Domain } from "./types"
 
 export function createZodSchema<ModelMap extends OdooModelMapBase>() {
   return function <
