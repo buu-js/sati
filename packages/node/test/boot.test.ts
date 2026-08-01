@@ -23,11 +23,6 @@ vi.mock("../src/graceful-shutdown", async () => {
   )
   return { ...actual }
 })
-vi.mock("../src/scheduler", async () => {
-  const actual =
-    await vi.importActual<typeof import("../src/scheduler")>("../src/scheduler")
-  return { ...actual }
-})
 
 describe("Boot Configuration", () => {
   beforeEach(() => {
@@ -38,7 +33,6 @@ describe("Boot Configuration", () => {
   it("should initialize createBoot with the correct core dependencies", async () => {
     const { logger } = await import("../src/logger")
     const { gracefulShutdown } = await import("../src/shutdown")
-    const { scheduler } = await import("../src/scheduler")
 
     await import("../src/boot")
 
@@ -47,7 +41,6 @@ describe("Boot Configuration", () => {
       expect.objectContaining({
         logger,
         gracefulShutdown,
-        scheduler,
         serve: expect.any(Function)
       })
     )
