@@ -74,15 +74,16 @@ describe("createBoot", () => {
     })
 
     const schedulerCallback = vi.fn()
+    const mockSchedulerInstance = { register: vi.fn(), trigger: vi.fn(), stop: vi.fn() } as any
     const config: BootConfig = {
       name: "TestApp",
       port: 4000,
-      scheduler: schedulerCallback
+      scheduler: [mockSchedulerInstance, schedulerCallback]
     }
-
     boot(app, config)
 
     expect(schedulerCallback).toHaveBeenCalledTimes(1)
+    expect(schedulerCallback).toHaveBeenCalledWith(mockSchedulerInstance)
   })
 
   it("should not call scheduler if scheduler callback is not provided", () => {

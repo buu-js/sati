@@ -2,6 +2,7 @@ import { Hono } from "hono"
 import { createLogger } from "./logger"
 import { GracefulShutdown } from "./shutdown"
 import { type Env as HonoEnv } from "hono"
+import { Scheduler } from "./scheduler"
 
 export interface Server {
   close: (callback?: (err?: Error) => void) => void
@@ -24,7 +25,7 @@ export interface BootFactoryConfig {
 export type BootConfig = {
   name: string
   port: number
-  scheduler?: () => void | Promise<void>
+  scheduler?: [Scheduler, (scheduler: Scheduler) => void | Promise<void>]
 }
 
 export const createBoot = ({
@@ -42,7 +43,8 @@ export const createBoot = ({
       (info) => {
         logger.info(`${config.name} running on ${info.address}:${info.port}`)
         if (config.scheduler) {
-          config.scheduler()
+          const [instance, setup] = config.scheduler
+          setup(instance)
         }
       }
     )
