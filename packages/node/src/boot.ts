@@ -1,13 +1,11 @@
 import { createBoot } from "@buujs/sati/boot"
 import { logger } from "./logger"
 import { gracefulShutdown } from "./shutdown"
-import { scheduler } from "./scheduler"
 import { serve as nodeServe } from "@hono/node-server"
 
 export const boot = createBoot({
   logger,
   gracefulShutdown,
-  scheduler,
   serve: (options, onListen) =>
     nodeServe(
       {

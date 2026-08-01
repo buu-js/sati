@@ -3,13 +3,10 @@ import { Hono } from "hono"
 import { createBoot, BootConfig, Server } from "../src/boot"
 
 describe("createBoot", () => {
-  // Mock dependencies
   let mockLogger: any
-  let mockScheduler: any
   let mockGracefulShutdown: any
   let mockServe: any
   let mockServerInstance: Server
-  let mockTask: any
   let app: Hono
 
   beforeEach(() => {
@@ -22,25 +19,17 @@ describe("createBoot", () => {
       error: vi.fn()
     }
 
-    // 2. Mock Scheduler Task & Scheduler
-    mockTask = {
-      trigger: vi.fn()
-    }
-    mockScheduler = {
-      register: vi.fn().mockReturnValue(mockTask)
-    }
-
-    // 3. Mock GracefulShutdown (invokes the callback immediately for testing)
+    // 2. Mock GracefulShutdown (invokes the callback immediately for testing)
     mockGracefulShutdown = vi.fn()
 
-    // 4. Mock Server Instance returned by serve
+    // 3. Mock Server Instance returned by serve
     mockServerInstance = {
       close: vi.fn((callback) => {
         if (callback) callback()
       })
     }
 
-    // 5. Mock the serve function
+    // 4. Mock the serve function
     mockServe = vi.fn((options, onListen) => {
       // Simulate the underlying framework calling the onListen callback
       onListen({ port: options.port, address: "0.0.0.0" })
@@ -53,7 +42,6 @@ describe("createBoot", () => {
   it("should start the server with the correct configurations", () => {
     const boot = createBoot({
       logger: mockLogger,
-      scheduler: mockScheduler,
       serve: mockServe,
       gracefulShutdown: mockGracefulShutdown
     })
@@ -76,65 +64,44 @@ describe("createBoot", () => {
     )
 
     expect(mockLogger.info).toHaveBeenCalledWith("TestApp running on 0.0.0.0:3000")
-
-    expect(mockScheduler.register).not.toHaveBeenCalled()
   })
 
-  it("should register and trigger a schedule if configuration is provided", () => {
+  it("should call the scheduler callback after server starts", () => {
     const boot = createBoot({
       logger: mockLogger,
-      scheduler: mockScheduler,
       serve: mockServe,
       gracefulShutdown: mockGracefulShutdown
     })
 
-    const mockFn = vi.fn()
+    const schedulerCallback = vi.fn()
     const config: BootConfig = {
       name: "TestApp",
       port: 4000,
-      schedule: {
-        name: "Schedule1",
-        cronTime: "*/5 * * * *",
-        trigger: true,
-        fn: mockFn
-      }
+      scheduler: schedulerCallback
     }
 
     boot(app, config)
 
-    expect(mockScheduler.register).toHaveBeenCalledWith(
-      {
-        cronTime: "*/5 * * * *",
-        name: "Schedule1"
-      },
-      mockFn
-    )
-
-    expect(mockTask.trigger).toHaveBeenCalled()
+    expect(schedulerCallback).toHaveBeenCalledTimes(1)
   })
 
-  it("should register but NOT trigger a schedule if trigger is false or omitted", () => {
+  it("should not call scheduler if scheduler callback is not provided", () => {
     const boot = createBoot({
       logger: mockLogger,
-      scheduler: mockScheduler,
       serve: mockServe,
       gracefulShutdown: mockGracefulShutdown
     })
 
     const config: BootConfig = {
       name: "TestApp",
-      port: 4000,
-      schedule: {
-        name: "Schedule2",
-        cronTime: "0 0 * * *",
-        fn: vi.fn()
-      }
+      port: 4000
+      // no scheduler property
     }
 
     boot(app, config)
 
-    expect(mockScheduler.register).toHaveBeenCalled()
-    expect(mockTask.trigger).not.toHaveBeenCalled()
+    // Just verify the server started without errors
+    expect(mockLogger.info).toHaveBeenCalledWith("TestApp running on 0.0.0.0:4000")
   })
 
   it("should handle graceful shutdown completely and log outcomes", async () => {
@@ -146,7 +113,6 @@ describe("createBoot", () => {
 
     const boot = createBoot({
       logger: mockLogger,
-      scheduler: mockScheduler,
       serve: mockServe,
       gracefulShutdown: mockGracefulShutdown
     })
@@ -179,7 +145,6 @@ describe("createBoot", () => {
 
     const boot = createBoot({
       logger: mockLogger,
-      scheduler: mockScheduler,
       serve: mockServe,
       gracefulShutdown: mockGracefulShutdown
     })
