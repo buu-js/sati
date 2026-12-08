@@ -28,6 +28,8 @@ export type DomainLogical = "&" | "|" | "!"
 
 export type Domain<Read> = Array<DomainLeaf<Read> | DomainLogical>
 
+export type OdooContext = Record<string, any>
+
 export type OdooSession = {
   type: "session"
   cookie: string

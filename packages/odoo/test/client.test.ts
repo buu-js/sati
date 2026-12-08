@@ -318,6 +318,80 @@ describe("Odoo Client", () => {
     })
   })
 
+  describe("context", () => {
+    it("should send the default context with every call", async () => {
+      const client = createAuthenticatedClient()
+      client.setContext({ allowed_company_ids: [2] })
+      mockFetchSuccess([{ id: 1, name: "Alice" }])
+
+      await client.model("res.partner").read({ id: 1, fields: ["name"] })
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://mock-odoo.com/web/dataset/call_kw",
+        expect.objectContaining({
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "call",
+            params: {
+              model: "res.partner",
+              method: "read",
+              args: [[1], ["name"]],
+              kwargs: { context: { allowed_company_ids: [2] } }
+            }
+          })
+        })
+      )
+    })
+
+    it("should let a call override a default context key", async () => {
+      const client = createAuthenticatedClient()
+      client.setContext({ lang: "en_US", tz: "UTC" })
+      mockFetchSuccess([])
+
+      await client.model("res.partner").searchRead({
+        fields: ["name"],
+        context: { lang: "id_ID" }
+      })
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://mock-odoo.com/web/dataset/call_kw",
+        expect.objectContaining({
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "call",
+            params: {
+              model: "res.partner",
+              method: "search_read",
+              kwargs: {
+                fields: ["name"],
+                context: { lang: "id_ID", tz: "UTC" }
+              },
+              args: []
+            }
+          })
+        })
+      )
+    })
+
+    it("should not mutate the params passed to exec", async () => {
+      const client = createAuthenticatedClient()
+      mockFetchSuccess([])
+      const params = {
+        model: "res.partner",
+        method: "read",
+        args: [[1], ["name"]]
+      }
+
+      await client.exec({ params })
+
+      expect(params).toEqual({
+        model: "res.partner",
+        method: "read",
+        args: [[1], ["name"]]
+      })
+    })
+  })
+
   describe("accessControl()", () => {
     it("should throw 401 when not authenticated", async () => {
       const client = createOdooClient(mockConfig)

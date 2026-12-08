@@ -4,6 +4,7 @@ import {
   Domain,
   GroupDetail,
   OdooConfig,
+  OdooContext,
   OdooFetchOptions,
   OdooLogin,
   OdooModelMapBase,
@@ -130,16 +131,25 @@ export const createOdooClient = <ModelMap extends OdooModelMapBase = DefaultMode
     auth = { type: "session", ..._auth }
   }
 
+  let defaultContext: OdooContext = {}
+
+  function setContext(context: OdooContext) {
+    defaultContext = { ...defaultContext, ...context }
+  }
+
   const exec = async <T>({ params }: { params: OdooParams }): Promise<T> => {
     assert(
       auth?.type === "session" && !!auth.cookie,
       new OdooError({ code: 401, message: "Odoo unauthenticated" })
     )
-    if (!params.args) params.args = []
-    if (!params.kwargs) params.kwargs = {}
+
+    const kwargs = { ...params.kwargs }
+    const context = { ...defaultContext, ...kwargs.context } as OdooContext
+    if (Object.keys(context).length > 0) kwargs.context = context
+    else delete kwargs.context
 
     const { result } = await odooFetch(`${host}/web/dataset/call_kw`, {
-      params,
+      params: { ...params, args: params.args ?? [], kwargs },
       cookie: auth.cookie
     })
 
@@ -154,12 +164,14 @@ export const createOdooClient = <ModelMap extends OdooModelMapBase = DefaultMode
       read: async <F extends ReadonlyArray<keyof Read & string>>(options: {
         id: number
         fields: F
+        context?: OdooContext
       }): Promise<Pick<Read, F[number]>> => {
         const result = await exec<Pick<Read, F[number]>[]>({
           params: {
             model: name,
             method: "read",
-            args: [[options.id], options.fields as unknown as string[]]
+            args: [[options.id], options.fields as unknown as string[]],
+            kwargs: { context: options.context }
           }
         })
         return result[0]
@@ -171,42 +183,90 @@ export const createOdooClient = <ModelMap extends OdooModelMapBase = DefaultMode
         limit?: number
         order?: string
         offset?: number
+        context?: OdooContext
       }): Promise<Pick<Read, F[number]>[]> =>
         exec({
           params: { model: name, method: "search_read", kwargs: options }
         }),
 
-      create: async (options: { body: Partial<Write> }): Promise<number> =>
+      create: async (options: {
+        body: Partial<Write>
+        context?: OdooContext
+      }): Promise<number> =>
         exec({
-          params: { model: name, method: "create", args: [options.body] }
+          params: {
+            model: name,
+            method: "create",
+            args: [options.body],
+            kwargs: { context: options.context }
+          }
         }),
 
-      createMany: async (options: { body: Partial<Write>[] }): Promise<number[]> =>
+      createMany: async (options: {
+        body: Partial<Write>[]
+        context?: OdooContext
+      }): Promise<number[]> =>
         exec({
-          params: { model: name, method: "create", args: [options.body] }
+          params: {
+            model: name,
+            method: "create",
+            args: [options.body],
+            kwargs: { context: options.context }
+          }
         }),
 
-      write: async (options: { id: number; body: Partial<Write> }): Promise<boolean> =>
+      write: async (options: {
+        id: number
+        body: Partial<Write>
+        context?: OdooContext
+      }): Promise<boolean> =>
         exec({
-          params: { model: name, method: "write", args: [[options.id], options.body] }
+          params: {
+            model: name,
+            method: "write",
+            args: [[options.id], options.body],
+            kwargs: { context: options.context }
+          }
         }),
 
       writeMany: async (options: {
         ids: number[]
         body: Partial<Write>
+        context?: OdooContext
       }): Promise<boolean> =>
         exec({
-          params: { model: name, method: "write", args: [options.ids, options.body] }
+          params: {
+            model: name,
+            method: "write",
+            args: [options.ids, options.body],
+            kwargs: { context: options.context }
+          }
         }),
 
-      unlink: async (options: { id: number }): Promise<boolean> =>
+      unlink: async (options: {
+        id: number
+        context?: OdooContext
+      }): Promise<boolean> =>
         exec({
-          params: { model: name, method: "unlink", args: [[options.id]] }
+          params: {
+            model: name,
+            method: "unlink",
+            args: [[options.id]],
+            kwargs: { context: options.context }
+          }
         }),
 
-      unlinkMany: async (options: { ids: number[] }): Promise<boolean> =>
+      unlinkMany: async (options: {
+        ids: number[]
+        context?: OdooContext
+      }): Promise<boolean> =>
         exec({
-          params: { model: name, method: "unlink", args: [options.ids] }
+          params: {
+            model: name,
+            method: "unlink",
+            args: [options.ids],
+            kwargs: { context: options.context }
+          }
         })
     }
   }
@@ -219,6 +279,7 @@ export const createOdooClient = <ModelMap extends OdooModelMapBase = DefaultMode
     },
     exec,
     setAuth,
+    setContext,
     model
   }
 }
