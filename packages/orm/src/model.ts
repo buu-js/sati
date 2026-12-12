@@ -117,6 +117,32 @@ async function insertNested(
         await qb.execute()
       }
     }
+
+    if (arg.disconnectAll === true) {
+      await trx
+        .updateTable(rel.table)
+        .set({ [rel.to]: null } as never)
+        .where(rel.to, "=", row[rel.from])
+        .execute()
+    } else if (arg.disconnect !== undefined) {
+      if (typeof arg.disconnect === "boolean") {
+        // to-one: clear the single connected child
+        await trx
+          .updateTable(rel.table)
+          .set({ [rel.to]: null } as never)
+          .where(rel.to, "=", row[rel.from])
+          .execute()
+      } else {
+        const disconnects = (
+          Array.isArray(arg.disconnect) ? arg.disconnect : [arg.disconnect]
+        ) as any[]
+        for (const where of disconnects) {
+          let qb: any = trx.updateTable(rel.table).set({ [rel.to]: null } as never)
+          qb = applyWhere(qb, where as never, schema, rel.table)
+          await qb.execute()
+        }
+      }
+    }
   }
   return row
 }

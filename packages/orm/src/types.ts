@@ -164,10 +164,13 @@ export type NestedCreateInput<
         create?: readonly NestedChild<S, T, R>[]
         createMany?: { data: readonly FlatChild<S, T, R>[] }
         connect?: readonly WhereArg<S, ChildOf<S, T, R>>[]
+        disconnect?: readonly WhereArg<S, ChildOf<S, T, R>>[]
+        disconnectAll?: boolean
       }
     : {
         create?: NestedChild<S, T, R>
         connect?: WhereArg<S, ChildOf<S, T, R>>
+        disconnect?: boolean
       }
 }
 

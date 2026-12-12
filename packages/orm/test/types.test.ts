@@ -403,3 +403,13 @@ it("nested connect and createMany are typed", () => {
   const one: Data = { name: "bob", profile: { connect: { id: 1 } } }
   expect([ok, one]).toBeDefined()
 })
+
+it("nested disconnect and disconnectAll are typed", () => {
+  type Data = import("../src").NestedCreateInput<typeof schema, "user">
+  const ok: Data = {
+    name: "alice",
+    posts: { disconnect: [{ id: 1 }], disconnectAll: true }
+  }
+  const one: Data = { name: "bob", profile: { disconnect: true } }
+  expect([ok, one]).toBeDefined()
+})

@@ -994,3 +994,84 @@ describe("nested connect and createMany", () => {
     expect(posts.map((p) => p.title)).toEqual(["p1", "p2"])
   })
 })
+
+describe("nested disconnect", () => {
+  const dsSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  let do_: ReturnType<typeof createOrm<typeof dsSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .execute()
+    // orphan posts to connect/disconnect later
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: null, title: "a" },
+        { user_id: null, title: "b" },
+        { user_id: null, title: "c" }
+      ])
+      .execute()
+    do_ = createOrm(db, dsSchema)
+  })
+
+  it("connect + create combine on the same relation", async () => {
+    const user = await do_.user.create({
+      data: {
+        name: "alice",
+        posts: { connect: [{ id: 1 }], create: [{ title: "new" }] }
+      }
+    })
+    const posts = await do_.post.findMany({
+      where: { user_id: user.id },
+      orderBy: { id: "asc" }
+    })
+    expect(posts.map((p) => p.title).sort()).toEqual(["a", "new"])
+  })
+
+  it("disconnect clears specific children", async () => {
+    const user = await do_.user.create({
+      data: {
+        name: "bob",
+        posts: { connect: [{ id: 1 }, { id: 2 }], disconnect: [{ id: 2 }] }
+      }
+    })
+    const posts = await do_.post.findMany({ where: { user_id: user.id } })
+    expect(posts.map((p) => p.title)).toEqual(["a"])
+  })
+
+  it("disconnectAll clears all children", async () => {
+    const user = await do_.user.create({
+      data: { name: "carol", posts: { connect: [{ id: 1 }, { id: 2 }, { id: 3 }] } }
+    })
+    expect((await do_.post.findMany({ where: { user_id: user.id } })).length).toBe(3)
+
+    await do_.user.create({
+      data: { name: "dave", posts: { connect: [{ id: 3 }], disconnectAll: true } }
+    })
+    // post 3 was connected to dave then disconnected by disconnectAll
+    expect((await do_.post.findMany({ where: { user_id: 4 } })).length).toBe(0)
+  })
+})

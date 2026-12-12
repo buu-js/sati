@@ -145,6 +145,17 @@ const connectExisting = await orm.user.create({
   data: { name: "bob", posts: { connect: [{ id: 1 }, { id: 2 }] } }
 })
 
+// disconnect specific children or all (sets the foreign key to null)
+await orm.user.create({
+  data: {
+    name: "carol",
+    posts: { connect: [{ id: 1 }, { id: 2 }], disconnect: [{ id: 2 }] }
+  }
+})
+await orm.user.create({
+  data: { name: "dave", posts: { connect: [{ id: 1 }], disconnectAll: true } }
+})
+
 const users = await orm.user.createMany({ data: [{ name: "b" }, { name: "c" }] })
 const updated = await orm.user.update({ where: { id: 1 }, data: { name: "renamed" } })
 const removed = await orm.user.remove({ where: { id: 1 } }) // soft delete (see below)
@@ -213,6 +224,32 @@ await orm.transaction(async (tx) => {
   // tx also exposes the raw Kysely transaction for writes
   await tx.db.insertInto("post").values({ user_id: 1, title: "draft" }).execute()
 })
+```
+
+## Migrations
+
+Migrations are Kysely's own `Migrator` under the hood. `createMigrator(db, folder)` wires it to a folder of migration files, each exporting `{ up(db), down?(db) }`. Run `.migrateToLatest()`, `.migrateUp()`, `.migrateDown()`, or `.migrateTo(name)`. Results come back as a `MigrationResultSet` (never throws); applied migrations are tracked in `kysely_migration`.
+
+```ts
+import { createMigrator } from "@buujs/sati-orm"
+
+const migrator = createMigrator(db, "./migrations")
+const { error, results } = await migrator.migrateToLatest()
+if (error) throw error
+```
+
+For TypeScript migration files, run your process with `tsx` or `ts-node`. A migration file looks like:
+
+```ts
+export async function up(db) {
+  await db.schema
+    .createTable("user")
+    .addColumn("id", "serial", (c) => c.primaryKey())
+    .execute()
+}
+export async function down(db) {
+  await db.schema.dropTable("user").execute()
+}
 ```
 
 ## Zod

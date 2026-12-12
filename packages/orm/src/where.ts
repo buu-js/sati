@@ -54,6 +54,11 @@ function arrayType(columnType: unknown): string {
       return "boolean[]"
     case "date":
       return "timestamptz[]"
+    case "object":
+    case "record":
+    case "any":
+    case "unknown":
+      return "jsonb[]"
     default:
       return "text[]"
   }
