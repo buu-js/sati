@@ -214,6 +214,8 @@ await orm.user.restore({ where: { id: 1 } }) // clears deletedAt, row visible ag
 const trashed = await orm.user.findMany({ includeDeleted: true })
 ```
 
+The `includeDeleted` flag works on `findMany`, `findOne`, `count`, `aggregate`, and `groupBy`. It is ignored when no `softDelete` column is configured.
+
 The `deletedAt` column should be `timestamptz` (nullable) in Postgres. Use `z.date().nullable()` for a `Date`, or `z.string().nullable()` for ISO strings. `null` means active; a timestamp means deleted at that moment.
 
 ## Transactions
@@ -282,5 +284,3 @@ Scalar columns are required. Relation fields are optional so the same schema val
 - Root `select` pushes requested columns to SQL.
 - Relations load via one `IN` query per level, never N+1.
 - `limit` / `offset` are pushed to SQL.
-
-Not yet provided (out of scope for this cut): array operators (`has`/`hasEvery`/`hasSome`), and a way to read soft-deleted rows directly. Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.

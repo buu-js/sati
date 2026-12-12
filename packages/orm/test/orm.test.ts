@@ -705,6 +705,7 @@ describe("relation filters (some/every/none)", () => {
       .catch(() => {})
     const someSql = captured.find((s) => s.includes("exists")) ?? ""
     expect(someSql).toContain("exists")
+    expect(someSql).toContain("select 1")
     expect(someSql).toContain('"post"."user_id" = "user"."id"')
     expect(someSql).toContain('"title" = $1')
 
@@ -1073,5 +1074,61 @@ describe("nested disconnect", () => {
     })
     // post 3 was connected to dave then disconnected by disconnectAll
     expect((await do_.post.findMany({ where: { user_id: 4 } })).length).toBe(0)
+  })
+})
+
+describe("aggregate and groupBy includeDeleted", () => {
+  const aggSchema = defineSchema(
+    {
+      user: {
+        columns: {
+          id: z.number().int(),
+          name: z.string(),
+          deleted_at: z.string().nullable()
+        },
+        defaults: ["id", "deleted_at"]
+      }
+    },
+    { softDelete: "deleted_at" }
+  )
+
+  let ao: ReturnType<typeof createOrm<typeof aggSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .addColumn("deleted_at", "timestamptz")
+      .execute()
+    await db
+      .insertInto("user")
+      .values([{ name: "alive" }, { name: "gone" }])
+      .execute()
+    ao = createOrm(db, aggSchema)
+    await ao.user.remove({ where: { name: "gone" } })
+  })
+
+  it("hides soft-deleted rows by default", async () => {
+    const stats = await ao.user.aggregate({ _count: { _all: true } })
+    expect(stats._count._all).toBe(1)
+  })
+
+  it("includeDeleted reveals them", async () => {
+    const stats = await ao.user.aggregate({
+      _count: { _all: true },
+      includeDeleted: true
+    })
+    expect(stats._count._all).toBe(2)
+
+    const groups = await ao.user.groupBy({
+      by: ["name"],
+      _count: { _all: true },
+      includeDeleted: true
+    })
+    expect(groups).toHaveLength(2)
   })
 })

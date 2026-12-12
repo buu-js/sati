@@ -131,6 +131,47 @@ describe.skipIf(!url)("postgres smoke", () => {
     expect(rows.map((u) => u.name)).toEqual(["empty"])
   })
 
+  it("like operators treat % and _ literally", async () => {
+    await db.schema.dropTable("like_test").ifExists().execute()
+    await db.schema
+      .createTable("like_test")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db
+      .insertInto("like_test")
+      .values([
+        { name: "100%" },
+        { name: "10x" },
+        { name: "a_b" },
+        { name: "axb" }
+      ])
+      .execute()
+
+    const likeSchema = defineSchema({
+      like_test: { columns: { id: z.number().int(), name: z.string() }, defaults: ["id"] }
+    })
+    const orm = createOrm(db, likeSchema)
+
+    const pct = await orm.like_test.findMany({ where: { name: { contains: "0%" } } })
+    expect(pct.map((r) => r.name)).toEqual(["100%"])
+
+    const underscore = await orm.like_test.findMany({
+      where: { name: { contains: "_" } }
+    })
+    expect(underscore.map((r) => r.name)).toEqual(["a_b"])
+
+    const start = await orm.like_test.findMany({
+      where: { name: { startsWith: "a_" } }
+    })
+    expect(start.map((r) => r.name)).toEqual(["a_b"])
+
+    const end = await orm.like_test.findMany({ where: { name: { endsWith: "%" } } })
+    expect(end.map((r) => r.name)).toEqual(["100%"])
+
+    await db.schema.dropTable("like_test").execute()
+  })
+
   it("array operators", async () => {
     const orm = createOrm(db, schema)
     const hasRed = await orm.post.findMany({

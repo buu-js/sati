@@ -74,6 +74,12 @@ function isFilterOps(value: unknown): value is Record<string, unknown> {
   )
 }
 
+// Escapes LIKE metacharacters so `contains`/`startsWith`/`endsWith` match
+// literally (Prisma semantics) instead of treating % and _ as wildcards.
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`)
+}
+
 function isRelationFilter(
   schema: OrmSchema | undefined,
   table: string,
@@ -114,12 +120,27 @@ function applyOp(
       return eb(column, "<", value)
     case "lte":
       return eb(column, "<=", value)
-    case "contains":
-      return eb(column, "like", `%${value}%`)
-    case "startsWith":
-      return eb(column, "like", `${value}%`)
-    case "endsWith":
-      return eb(column, "like", `%${value}`)
+    case "contains": {
+      const v = String(value)
+      const pattern = `%${escapeLike(v)}%`
+      return pattern.includes("\\")
+        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
+        : eb(column, "like", pattern)
+    }
+    case "startsWith": {
+      const v = String(value)
+      const pattern = `${escapeLike(v)}%`
+      return pattern.includes("\\")
+        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
+        : eb(column, "like", pattern)
+    }
+    case "endsWith": {
+      const v = String(value)
+      const pattern = `%${escapeLike(v)}`
+      return pattern.includes("\\")
+        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
+        : eb(column, "like", pattern)
+    }
     case "has":
       return sql`${sql.val(value)} = ANY(${eb.ref(column)})`
     case "hasEvery":
@@ -146,7 +167,7 @@ function existsForRelation(
   return eb.exists(
     eb
       .selectFrom(child)
-      .select("id")
+      .select(sql<number>`1`.as("_exists"))
       .whereRef(`${child}.${rel.to}`, "=", `${table}.${rel.from}`)
       .where((ceb: Eb) => {
         const cond = whereExpr(ceb, childWhere, schema, child)

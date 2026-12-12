@@ -233,6 +233,8 @@ export type AggregateArgs<S extends OrmSchema, T extends TableName<S>> = {
   _avg?: AggregateColumnSpec<S, T>
   _min?: AggregateColumnSpec<S, T>
   _max?: AggregateColumnSpec<S, T>
+  /** Include soft-deleted rows; ignored when no softDelete column is configured. */
+  includeDeleted?: boolean
 }
 
 type AggColumns<S extends OrmSchema, T extends TableName<S>, Spec> = Extract<

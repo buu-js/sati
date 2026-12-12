@@ -190,7 +190,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         args as never,
         (qb: any, where: unknown) =>
           applyWhere(qb, where as never, schema, table) as never,
-        filterActive as never
+        ((qb: any) => (args.includeDeleted ? qb : filterActive(qb))) as never
       )) as AggregateResult<S, T, never> as never
     },
     groupBy: async (args: GroupByArgs<S, T>) => {
@@ -200,7 +200,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         args as never,
         (qb: any, where: unknown) =>
           applyWhere(qb, where as never, schema, table) as never,
-        filterActive as never,
+        ((qb: any) => (args.includeDeleted ? qb : filterActive(qb))) as never,
         applyOrderBy as never
       )) as GroupByResult<S, T, never> as never
     },
