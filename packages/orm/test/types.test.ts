@@ -345,3 +345,31 @@ it("cursor is typed against columns", () => {
   const bad: FindManyArgs<typeof schema, "user"> = { cursor: { nope: 1 } }
   expect([ok, bad]).toHaveLength(2)
 })
+
+it("nested create input types relation children", () => {
+  type Data = import("../src").NestedCreateInput<typeof schema, "user">
+  const ok: Data = {
+    name: "alice",
+    posts: { create: [{ title: "p1" }] },
+    profile: { create: { email: "e" } }
+  }
+  expect(ok).toBeDefined()
+})
+
+it("array columns accept has/hasEvery/hasSome", () => {
+  const arrSchema = defineSchema({
+    post: {
+      columns: { id: z.number().int(), tags: z.array(z.string()) },
+      defaults: ["id"]
+    }
+  })
+  type W = FindManyArgs<typeof arrSchema, "post">["where"]
+  const ok: W = { tags: { has: "a", hasEvery: ["a", "b"], hasSome: ["a"] } }
+  expect(ok).toBeDefined()
+})
+
+it("non-array columns reject array operators", () => {
+  // @ts-expect-error has is only for array columns
+  const bad: WhereArg<typeof schema, "user"> = { name: { has: "x" } }
+  expect(bad).toBeDefined()
+})

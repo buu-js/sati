@@ -12,7 +12,10 @@ const FILTER_OPS = new Set([
   "lte",
   "contains",
   "startsWith",
-  "endsWith"
+  "endsWith",
+  "has",
+  "hasEvery",
+  "hasSome"
 ])
 
 const RELATION_FILTERS = new Set(["some", "every", "none"])
@@ -65,6 +68,12 @@ function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
       return eb(column, "like", `${value}%`)
     case "endsWith":
       return eb(column, "like", `%${value}`)
+    case "has":
+      return eb(column, "@>", [value])
+    case "hasEvery":
+      return eb(column, "@>", value)
+    case "hasSome":
+      return eb(column, "&&", value)
     default:
       return eb(column, "=", value)
   }

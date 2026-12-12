@@ -52,6 +52,7 @@ const orm = createOrm(db, schema)
 ```ts
 // where with Prisma-like operators: equality, in, notIn, gt/gte/lt/lte,
 // contains/startsWith/endsWith (strings), plus AND / OR / NOT logic.
+// array columns add has / hasEvery / hasSome.
 const users = await orm.user.findMany({
   where: { id: { in: [1, 2, 3] }, name: { contains: "a" } },
   limit: 10
@@ -131,6 +132,12 @@ const rows = await orm.user.findMany({
 
 ```ts
 const user = await orm.user.create({ data: { name: "alice" } }) // omit db defaults
+
+// nested create: children written in the same transaction, FK filled automatically
+const withPosts = await orm.user.create({
+  data: { name: "alice", posts: { create: [{ title: "p1" }, { title: "p2" }] } }
+})
+
 const users = await orm.user.createMany({ data: [{ name: "b" }, { name: "c" }] })
 const updated = await orm.user.update({ where: { id: 1 }, data: { name: "renamed" } })
 const removed = await orm.user.remove({ where: { id: 1 } }) // soft delete (see below)

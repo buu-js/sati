@@ -23,6 +23,18 @@ import type {
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
 
+function relationNames(
+  data: unknown,
+  relations: Record<string, unknown> | undefined
+): Set<string> {
+  if (!relations || !data || typeof data !== "object") return new Set()
+  const out = new Set<string>()
+  for (const k of Object.keys(data)) {
+    if (relations[k] !== undefined) out.add(k)
+  }
+  return out
+}
+
 function isAtomicOps(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
@@ -113,12 +125,45 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       )) as GroupByResult<S, T, never> as never
     },
     create: async ({ data }: CreateArgs<S, T>) => {
-      const rows = await db
-        .insertInto(table)
-        .values(data as never)
-        .returningAll()
-        .execute()
-      return rows[0] as never
+      const relations = schema[table]?.relations
+      const nested = relationNames(data, relations)
+      const scalars: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+        if (!nested.has(k)) scalars[k] = v
+      }
+
+      if (nested.size === 0) {
+        const rows = await db
+          .insertInto(table)
+          .values(scalars as never)
+          .returningAll()
+          .execute()
+        return rows[0] as never
+      }
+
+      return (await db.transaction().execute(async (trx) => {
+        const parentRows = await trx
+          .insertInto(table)
+          .values(scalars as never)
+          .returningAll()
+          .execute()
+        const parent = parentRows[0]
+        for (const relName of nested) {
+          const rel = relations![relName]
+          const arg = (data as Record<string, any>)[relName]
+          const children = (
+            Array.isArray(arg.create) ? arg.create : [arg.create]
+          ) as any[]
+          for (const child of children) {
+            await trx
+              .insertInto(rel.table)
+              .values({ ...child, [rel.to]: parent[rel.from] })
+              .returningAll()
+              .execute()
+          }
+        }
+        return parent
+      })) as never
     },
     createMany: async ({ data }: CreateManyArgs<S, T>) => {
       return (await db

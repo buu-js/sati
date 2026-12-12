@@ -70,7 +70,10 @@ export type FilterOps<V> = {
   lte?: V
 } & (V extends string
   ? { contains?: string; startsWith?: string; endsWith?: string }
-  : {})
+  : {}) &
+  (V extends readonly (infer E)[]
+    ? { has?: E; hasEvery?: readonly E[]; hasSome?: readonly E[] }
+    : {})
 
 export type RelationFilter<
   S extends OrmSchema,
@@ -130,6 +133,26 @@ export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
   DefaultsOf<S, T>
 >
 
+// a child in a nested create omits its foreign key; the ORM fills it from the parent
+type NestedChild<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>
+> = Omit<
+  CreateInput<S, ChildOf<S, T, R>>,
+  RelationsOf<S, T>[R] extends { to: infer To } ? Extract<To, string> : never
+>
+
+/** Nested relation writes: `create` children in the same operation. */
+export type NestedCreateInput<
+  S extends OrmSchema,
+  T extends TableName<S>
+> = CreateInput<S, T> & {
+  [R in RelationKey<S, T>]?: RelationsOf<S, T>[R] extends { type: "many" }
+    ? { create: readonly NestedChild<S, T, R>[] }
+    : { create: NestedChild<S, T, R> }
+}
+
 export type AtomicOps<V> = {
   increment?: V
   decrement?: V
@@ -145,7 +168,7 @@ export type UpdateInput<S extends OrmSchema, T extends TableName<S>> = {
 }
 
 export type CreateArgs<S extends OrmSchema, T extends TableName<S>> = {
-  data: CreateInput<S, T>
+  data: NestedCreateInput<S, T>
 }
 
 export type CreateManyArgs<S extends OrmSchema, T extends TableName<S>> = {

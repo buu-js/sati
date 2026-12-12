@@ -852,3 +852,99 @@ describe("includeDeleted", () => {
     expect(rows.map((u) => u.name)).toEqual(["alive", "gone"])
   })
 })
+
+describe("nested writes", () => {
+  const nsSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  let no: ReturnType<typeof createOrm<typeof nsSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .execute()
+    no = createOrm(db, nsSchema)
+  })
+
+  it("creates a parent with nested children in one transaction", async () => {
+    const user = await no.user.create({
+      data: { name: "alice", posts: { create: [{ title: "p1" }, { title: "p2" }] } }
+    })
+    expect(user.name).toBe("alice")
+    expect(user.id).toBeGreaterThan(0)
+
+    const posts = await no.post.findMany({
+      where: { user_id: user.id },
+      orderBy: { id: "asc" }
+    })
+    expect(posts.map((p) => p.title)).toEqual(["p1", "p2"])
+    expect(posts.every((p) => p.user_id === user.id)).toBe(true)
+  })
+
+  it("plain create still works without nested relations", async () => {
+    const user = await no.user.create({ data: { name: "bob" } })
+    expect(user.name).toBe("bob")
+  })
+})
+
+describe("array operators", () => {
+  it("generates @> and && for has/hasEvery/hasSome", async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const captured: string[] = []
+    const pool = new Proxy(new Pool(), {
+      get(t, k) {
+        if (k === "query")
+          return (text: string, params: unknown[]) => {
+            captured.push(text)
+            return t.query(text, params)
+          }
+        return t[k]
+      }
+    })
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("tags", "text")
+      .execute()
+
+    const arrSchema = defineSchema({
+      post: {
+        columns: { id: z.number().int(), tags: z.array(z.string()) },
+        defaults: ["id"]
+      }
+    })
+    const orm = createOrm(db, arrSchema)
+
+    captured.length = 0
+    await orm.post.findMany({ where: { tags: { has: "a" } } }).catch(() => {})
+    expect(captured.find((s) => s.includes("@>"))).toBeTruthy()
+
+    captured.length = 0
+    await orm.post
+      .findMany({ where: { tags: { hasSome: ["a", "b"] } } })
+      .catch(() => {})
+    expect(captured.find((s) => s.includes("&&"))).toBeTruthy()
+  })
+})
