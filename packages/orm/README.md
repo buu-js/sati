@@ -85,13 +85,17 @@ await orm.transaction(async (tx) => {
 
 ## Zod
 
-`orm.zod` (or the standalone `createZodSchema(schema)`) returns a `z.object` per model, reusable in ORPC procedures, react-hook-form resolvers, or any other runtime validator.
+`orm.zod` (or the standalone `createZodSchema(schema)`) returns a `z.object` per model, reusable in ORPC procedures, react-hook-form resolvers, or any other runtime validator. Relations are included: `many` becomes an optional array, `one` becomes an optional nullable object, and nesting recurses via `z.lazy`, so cyclic relations work.
 
 ```ts
-orm.zod.user.parse(input) // { id: number; name: string }
+orm.zod.user.parse(input)
+// accepts scalars only, or full nested data:
+// { id: number; name: string; posts?: Post[]; profile?: Profile | null }
 const zod = createZodSchema(schema) // same, without an orm instance
 zod.post.parse(input)
 ```
+
+Scalar columns are required. Relation fields are optional so the same schema validates both input (create/update payloads, scalars only) and output (query results with `include`).
 
 ## API
 

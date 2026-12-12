@@ -181,7 +181,37 @@ describe("zod", () => {
     expect(parsed).toEqual({ id: 1, name: "x" })
   })
 
+  it("validates nested relations recursively", () => {
+    const parsed = orm.zod.user.parse({
+      id: 1,
+      name: "x",
+      posts: [
+        {
+          id: 1,
+          user_id: 1,
+          title: "t",
+          comments: [{ id: 1, post_id: 1, body: "c" }]
+        }
+      ],
+      profile: { id: 1, user_id: 1, email: "e" }
+    })
+    expect(parsed.posts?.[0]?.comments?.[0]?.body).toBe("c")
+    expect(parsed.profile?.email).toBe("e")
+  })
+
+  it("allows missing relations (optional) and one-relation null", () => {
+    const parsed = orm.zod.user.parse({ id: 1, name: "x", profile: null })
+    expect(parsed.profile).toBeNull()
+    expect(parsed.posts).toBeUndefined()
+  })
+
   it("rejects invalid data", () => {
     expect(() => orm.zod.user.parse({ id: "no", name: "x" })).toThrow()
+  })
+
+  it("rejects an invalid nested relation", () => {
+    expect(() =>
+      orm.zod.user.parse({ id: 1, name: "x", posts: [{ id: "bad", user_id: 1 }] })
+    ).toThrow()
   })
 })

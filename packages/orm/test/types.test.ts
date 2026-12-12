@@ -132,10 +132,16 @@ it("where accepts equality, operators and logic", () => {
   expect(ok).toBeDefined()
 })
 
-it("emits zod schemas with inferred output types", () => {
+it("emits zod schemas with relations in the inferred output", () => {
   const zod = createZodSchema(schema)
   type UserOut = z.output<typeof zod.user>
-  check<Both<UserOut, { id: number; name: string }>>()
+  type Row = {
+    id: number
+    name: string
+    posts?: Array<{ id: number; userId: number; title: string }>
+    profile?: { id: number; userId: number; email: string } | null
+  }
+  check<Both<UserOut, Row>>()
   expect(true).toBe(true)
 })
 

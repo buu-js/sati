@@ -213,8 +213,23 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   ): Promise<FindOneResult<S, T, Args>>
 }
 
+// Recursive output shape of a zod model: scalar columns plus loaded relations.
+// Kept as an explicit type so `z.output` returns it directly instead of
+// recursing through zod's conditional output computation (which collapses
+// relation fields to `{}` on cyclic schemas).
+type ZodOutput<S extends OrmSchema, T extends TableName<S>> = Row<S, T> & {
+  [R in RelationKey<S, T>]?: RelationsOf<S, T>[R] extends {
+    table: infer C extends TableName<S>
+    type: infer Ty
+  }
+    ? Ty extends "many"
+      ? Array<ZodOutput<S, C>>
+      : ZodOutput<S, C> | null
+    : never
+}
+
 export type ZodOf<S extends OrmSchema> = {
-  [T in TableName<S>]: z.ZodObject<ColumnsOf<S, T>>
+  [T in TableName<S>]: z.ZodType<ZodOutput<S, T>>
 }
 
 export interface Orm<S extends OrmSchema> {
