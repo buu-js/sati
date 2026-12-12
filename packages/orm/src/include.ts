@@ -23,6 +23,7 @@ export interface LoadOptions {
   orderBy?: unknown
   distinct?: unknown
   cursor?: unknown
+  includeDeleted?: boolean
   limit?: number
   offset?: number
 }
@@ -127,7 +128,8 @@ async function attachRelations(
   rows: RowRecord[],
   select?: AnySelect,
   include?: AnyInclude,
-  softDelete?: string
+  softDelete?: string,
+  includeDeleted?: boolean
 ): Promise<void> {
   const relations = schema[table]?.relations
   if (!relations) return
@@ -160,7 +162,7 @@ async function attachRelations(
     qb = qb.where(rel.to, "in", keys)
     if (childWhere) qb = applyWhere(qb, childWhere as never, schema, rel.table)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
-    if (softDelete) qb = qb.where(softDelete, "is", null)
+    if (softDelete && !includeDeleted) qb = qb.where(softDelete, "is", null)
     const children: RowRecord[] = await qb.execute()
 
     await attachRelations(
@@ -170,7 +172,8 @@ async function attachRelations(
       children,
       childSel,
       childInc,
-      softDelete
+      softDelete,
+      includeDeleted
     )
 
     const byKey = groupByKey(children, rel.to)
@@ -218,14 +221,24 @@ export async function loadRows(
   options: LoadOptions,
   softDelete?: string
 ): Promise<RowRecord[]> {
-  const { select, include, where, orderBy, distinct, cursor, limit, offset } = options
+  const {
+    select,
+    include,
+    where,
+    orderBy,
+    distinct,
+    cursor,
+    includeDeleted,
+    limit,
+    offset
+  } = options
   const effectiveSelect = select ?? distinctAsSelect(distinct)
   const cols = requiredColumns(schema, table, effectiveSelect, include)
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
   qb = cols ? qb.select(cols) : qb.selectAll()
   qb = applyWhere(qb, where as never, schema, table)
-  if (softDelete) qb = qb.where(softDelete, "is", null)
+  if (softDelete && !includeDeleted) qb = qb.where(softDelete, "is", null)
   if (cursor) qb = applyCursor(qb, cursor, orderBy)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (distinct) qb = qb.distinct()
@@ -233,6 +246,15 @@ export async function loadRows(
   if (offset !== undefined) qb = qb.offset(offset)
 
   const rows: RowRecord[] = await qb.execute()
-  await attachRelations(db, schema, table, rows, effectiveSelect, include, softDelete)
+  await attachRelations(
+    db,
+    schema,
+    table,
+    rows,
+    effectiveSelect,
+    include,
+    softDelete,
+    includeDeleted
+  )
   return shapeRows(schema, table, rows, effectiveSelect)
 }

@@ -802,3 +802,53 @@ describe("distinct and cursor", () => {
     expect(rows.map((u) => u.id)).toEqual([1])
   })
 })
+
+describe("includeDeleted", () => {
+  const softSchema = defineSchema(
+    {
+      user: {
+        columns: {
+          id: z.number().int(),
+          name: z.string(),
+          deleted_at: z.string().nullable()
+        },
+        defaults: ["id", "deleted_at"]
+      }
+    },
+    { softDelete: "deleted_at" }
+  )
+
+  let so: ReturnType<typeof createOrm<typeof softSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .addColumn("deleted_at", "timestamptz")
+      .execute()
+    await db
+      .insertInto("user")
+      .values([{ name: "alive" }, { name: "gone" }])
+      .execute()
+    so = createOrm(db, softSchema)
+    await so.user.remove({ where: { name: "gone" } })
+  })
+
+  it("hides soft-deleted rows by default", async () => {
+    expect(await so.user.count()).toBe(1)
+    expect((await so.user.findMany()).map((u) => u.name)).toEqual(["alive"])
+  })
+
+  it("includeDeleted reveals them", async () => {
+    expect(await so.user.count({ includeDeleted: true })).toBe(2)
+    const rows = await so.user.findMany({
+      includeDeleted: true,
+      orderBy: { id: "asc" }
+    })
+    expect(rows.map((u) => u.name)).toEqual(["alive", "gone"])
+  })
+})

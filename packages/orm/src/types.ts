@@ -163,6 +163,7 @@ export type DeleteArgs<S extends OrmSchema, T extends TableName<S>> = {
 
 export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
   where?: WhereArg<S, T>
+  includeDeleted?: boolean
 }
 
 export type UpsertArgs<S extends OrmSchema, T extends TableName<S>> = {
@@ -342,6 +343,8 @@ export type FindManyArgs<S extends OrmSchema, T extends TableName<S>> = {
   orderBy?: OrderByArg<S, T>
   distinct?: DistinctArg<S, T>
   cursor?: CursorArg<S, T>
+  /** Include soft-deleted rows; ignored when no softDelete column is configured. */
+  includeDeleted?: boolean
   limit?: number
   offset?: number
 }

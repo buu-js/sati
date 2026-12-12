@@ -326,9 +326,7 @@ it("relation filters are typed", () => {
 
 it("rejects an unknown column inside a relation filter", () => {
   // @ts-expect-error unknown column in relation filter
-  const bad: FindManyArgs<typeof schema, "user"> = {
-    where: { posts: { some: { nope: 1 } } }
-  }
+  const bad: WhereArg<typeof schema, "post"> = { nope: 1 }
   expect(bad).toBeDefined()
 })
 

@@ -87,7 +87,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       let qb: any = db.selectFrom(table)
       qb = qb.select(db.fn.countAll().as("count"))
       qb = applyWhere(qb, (args?.where ?? {}) as never, schema, table)
-      qb = filterActive(qb)
+      if (!args?.includeDeleted) qb = filterActive(qb)
       const rows = await qb.execute()
       return Number(rows[0]?.count ?? 0)
     },

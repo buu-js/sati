@@ -184,6 +184,9 @@ const schema = defineSchema(
 
 await orm.user.remove({ where: { id: 1 } }) // sets deletedAt, row hidden from reads
 await orm.user.restore({ where: { id: 1 } }) // clears deletedAt, row visible again
+
+// reveal soft-deleted rows when needed (e.g. an admin restore screen)
+const trashed = await orm.user.findMany({ includeDeleted: true })
 ```
 
 The `deletedAt` column should be `timestamptz` (nullable) in Postgres. Use `z.date().nullable()` for a `Date`, or `z.string().nullable()` for ISO strings. `null` means active; a timestamp means deleted at that moment.
