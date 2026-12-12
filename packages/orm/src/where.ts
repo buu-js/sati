@@ -44,7 +44,10 @@ function arrayType(columnType: unknown): string {
   }
   const el = s?._zod?.def?.element
   const defType = el?.def?.type
-  if (defType === "string" && el?.def?.format === "uuid") return "uuid[]"
+  const format = el?.def?.format
+  const checks = el?.def?.checks as Array<{ format?: string }> | undefined
+  const isUuid = format === "uuid" || checks?.some((c) => c.format === "uuid") === true
+  if (defType === "string" && isUuid) return "uuid[]"
   switch (defType) {
     case "number":
       return "numeric[]"
