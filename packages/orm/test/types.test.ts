@@ -289,3 +289,24 @@ it("rejects an unknown column in aggregate", () => {
   const bad: AggregateArgs<typeof schema, "user"> = { _sum: { nope: true } }
   expect(bad).toBeDefined()
 })
+
+it("update input accepts atomic operators", () => {
+  const ok: UpdateInput<typeof schema, "user"> = { id: { increment: 1 }, name: "x" }
+  const ops: UpdateInput<typeof schema, "user"> = { id: { decrement: 1, multiply: 2 } }
+  expect([ok, ops]).toBeDefined()
+})
+
+it("upsert args type", () => {
+  const ok = {
+    on: "id",
+    data: { name: "x" },
+    update: { name: "y" }
+  } satisfies import("../src").UpsertArgs<typeof schema, "user">
+  expect(ok).toBeDefined()
+})
+
+it("rejects a non-atomic object and unknown atomic key", () => {
+  // @ts-expect-error unknown atomic operator key
+  const badOp: UpdateInput<typeof schema, "user"> = { id: { bogus: 1 } }
+  expect(badOp).toBeDefined()
+})

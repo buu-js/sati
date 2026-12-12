@@ -1,3 +1,4 @@
+import { sql } from "kysely"
 import type { Kysely } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
 import { applyOrderBy } from "./include"
@@ -16,8 +17,43 @@ import type {
   Model,
   OrmSchema,
   TableName,
-  UpdateArgs
+  UpdateArgs,
+  UpsertArgs
 } from "./types"
+
+const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
+
+function isAtomicOps(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0 &&
+    Object.keys(value).every((k) => (ATOMIC_KEYS as readonly string[]).includes(k))
+  )
+}
+
+// Inlined numeric literals (not bound params): pg-mem mishandles bound params
+// inside arithmetic. Values are numbers, so inlining is injection-safe.
+function atomicExpr(column: string, ops: Record<string, unknown>): any {
+  const quoted = `"${column.replaceAll('"', '""')}"`
+  const n = (v: unknown) => Number(v)
+  let expr = quoted
+  if (ops.increment !== undefined) expr += ` + ${n(ops.increment)}`
+  if (ops.decrement !== undefined) expr += ` - ${n(ops.decrement)}`
+  if (ops.multiply !== undefined) expr += ` * ${n(ops.multiply)}`
+  if (ops.divide !== undefined) expr += ` / ${n(ops.divide)}`
+  return sql.raw(expr)
+}
+
+// Translates update data with atomic operators into a Kysely set object.
+function buildUpdateSet(data: Record<string, unknown>): any {
+  const set: Record<string, unknown> = {}
+  for (const [column, value] of Object.entries(data)) {
+    set[column] = isAtomicOps(value) ? atomicExpr(column, value) : value
+  }
+  return set
+}
 
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
   db: Kysely<any>,
@@ -90,10 +126,23 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         .execute()) as never
     },
     update: async ({ where, data }: UpdateArgs<S, T>) => {
-      let qb: any = db.updateTable(table).set(data as never)
+      let qb: any = db.updateTable(table).set(buildUpdateSet(data as never))
       qb = applyWhere(qb, where as never)
       qb = filterActive(qb)
       return (await qb.returningAll().execute()) as never
+    },
+    upsert: async ({ on, data, update }: UpsertArgs<S, T>) => {
+      const onCols = (Array.isArray(on) ? on : [on]) as string[]
+      const updateSet = update
+        ? buildUpdateSet(update as never)
+        : buildUpdateSet(data as never)
+      const rows = await db
+        .insertInto(table)
+        .values(data as never)
+        .onConflict((oc: any) => oc.columns(onCols).doUpdateSet(updateSet))
+        .returningAll()
+        .execute()
+      return rows[0] as never
     },
     remove: async ({ where }: DeleteArgs<S, T>) => {
       if (!softDelete) {

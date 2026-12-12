@@ -577,3 +577,85 @@ describe("aggregate", () => {
     expect(rows.find((r) => r.user_id === 1)?._max).toEqual({ views: 20 })
   })
 })
+
+describe("upsert and atomic updates", () => {
+  const upSchema = defineSchema({
+    user: {
+      columns: {
+        id: z.number().int(),
+        email: z.string(),
+        name: z.string(),
+        views: z.number().int()
+      },
+      defaults: ["id"]
+    }
+  })
+
+  let uo: ReturnType<typeof createOrm<typeof upSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("email", "text", (c) => c.unique())
+      .addColumn("name", "text")
+      .addColumn("views", "integer")
+      .execute()
+    await db
+      .insertInto("user")
+      .values({ email: "a@x", name: "alice", views: 5 })
+      .execute()
+    uo = createOrm(db, upSchema)
+  })
+
+  it("upsert inserts when missing", async () => {
+    const row = await uo.user.upsert({
+      on: "email",
+      data: { email: "b@x", name: "bob", views: 1 }
+    })
+    expect(row.name).toBe("bob")
+    expect(await uo.user.count({ where: { email: "b@x" } })).toBe(1)
+  })
+
+  it("upsert updates on conflict", async () => {
+    const row = await uo.user.upsert({
+      on: "email",
+      data: { email: "a@x", name: "alice2", views: 5 }
+    })
+    expect(row.name).toBe("alice2")
+    expect(await uo.user.count({ where: { email: "a@x" } })).toBe(1)
+  })
+
+  it("upsert accepts a partial update on conflict", async () => {
+    const row = await uo.user.upsert({
+      on: "email",
+      data: { email: "a@x", name: "ignored", views: 99 },
+      update: { name: "kept" }
+    })
+    expect(row.name).toBe("kept")
+    expect(row.views).toBe(5) // untouched by partial update
+  })
+
+  it("update increments and decrements atomically", async () => {
+    const [inc] = await uo.user.update({
+      where: { email: "a@x" },
+      data: { views: { increment: 10 } }
+    })
+    expect(inc.views).toBe(15)
+
+    const [dec] = await uo.user.update({
+      where: { email: "a@x" },
+      data: { views: { decrement: 3 } }
+    })
+    expect(dec.views).toBe(12)
+
+    const [mul] = await uo.user.update({
+      where: { email: "a@x" },
+      data: { views: { multiply: 2 } }
+    })
+    expect(mul.views).toBe(24)
+  })
+})

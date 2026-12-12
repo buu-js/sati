@@ -109,10 +109,19 @@ export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
   DefaultsOf<S, T>
 >
 
-/** Partial column set for update: only the fields being changed. */
-export type UpdateInput<S extends OrmSchema, T extends TableName<S>> = Partial<
-  InputOf<S, T>
->
+export type AtomicOps<V> = {
+  increment?: V
+  decrement?: V
+  multiply?: V
+  divide?: V
+}
+
+export type UpdateField<V> = V | AtomicOps<V>
+
+/** Partial column set for update: plain values or atomic operators. */
+export type UpdateInput<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: UpdateField<InputOf<S, T>[K]>
+}
 
 export type CreateArgs<S extends OrmSchema, T extends TableName<S>> = {
   data: CreateInput<S, T>
@@ -133,6 +142,14 @@ export type DeleteArgs<S extends OrmSchema, T extends TableName<S>> = {
 
 export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
   where?: WhereArg<S, T>
+}
+
+export type UpsertArgs<S extends OrmSchema, T extends TableName<S>> = {
+  /** Unique-constrained columns to conflict on (must be provided in `data`). */
+  on: ColumnKey<S, T>[] | ColumnKey<S, T>
+  data: CreateInput<S, T>
+  /** Columns to update on conflict; defaults to the whole `data`. */
+  update?: UpdateInput<S, T>
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +359,7 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   count(args?: CountArgs<S, T>): Promise<number>
   aggregate<A extends AggregateArgs<S, T>>(args: A): Promise<AggregateResult<S, T, A>>
   groupBy<A extends GroupByArgs<S, T>>(args: A): Promise<GroupByResult<S, T, A>>
+  upsert(args: UpsertArgs<S, T>): Promise<Row<S, T>>
   create(args: CreateArgs<S, T>): Promise<Row<S, T>>
   createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
   update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>

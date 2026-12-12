@@ -123,9 +123,22 @@ const updated = await orm.user.update({ where: { id: 1 }, data: { name: "renamed
 const removed = await orm.user.remove({ where: { id: 1 } }) // soft delete (see below)
 const restored = await orm.user.restore({ where: { id: 1 } }) // undo soft delete
 const gone = await orm.user.destroy({ where: { id: 1 } }) // hard delete
+
+// atomic field updates, computed in the database
+const bumped = await orm.user.update({
+  where: { id: 1 },
+  data: { views: { increment: 1 } }
+})
+
+// insert or update on a unique constraint
+const upserted = await orm.user.upsert({
+  on: "email",
+  data: { email: "a@x.com", name: "alice" },
+  update: { name: "alice" } // optional; defaults to the whole data
+})
 ```
 
-Columns the database fills on insert (serial primary keys, `created_at` defaults) are declared with `defaults` and left out of `create`/`createMany` input, so the type doesn't force you to fabricate an `id`. `update` data is a partial column set.
+Columns the database fills on insert (serial primary keys, `created_at` defaults) are declared with `defaults` and left out of `create`/`createMany` input, so the type doesn't force you to fabricate an `id`. `update` data is a partial column set whose values can be plain or atomic (`increment`/`decrement`/`multiply`/`divide`).
 
 ### Soft delete
 
