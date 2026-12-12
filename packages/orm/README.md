@@ -1,0 +1,112 @@
+# @buujs/sati-orm
+
+A Prisma-like ORM for Postgres, built on top of [Kysely](https://kysely.dev/). Define your models once as Zod schemas and get type-safe queries, eager-loaded relations, transactions, and reusable Zod schemas for API validation.
+
+## Install
+
+```sh
+pnpm add @buujs/sati-orm kysely zod pg
+```
+
+## Define the schema
+
+Columns are Zod schemas — the single source of truth. `InferDatabase` derives the Kysely `Database` type from them, so the row types can never drift. Relations are declared per model with the parent key (`from`) and the child foreign key (`to`).
+
+```ts
+import { defineSchema, createOrm, type InferDatabase } from "@buujs/sati-orm"
+import { z } from "zod"
+import { Kysely, PostgresDialect } from "kysely"
+import { Pool } from "pg"
+
+const schema = defineSchema({
+  user: {
+    columns: { id: z.number().int(), name: z.string() },
+    relations: {
+      posts: { table: "post", type: "many", from: "id", to: "user_id" },
+      profile: { table: "profile", type: "one", from: "id", to: "user_id" }
+    }
+  },
+  post: {
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    relations: {
+      comments: { table: "comment", type: "many", from: "id", to: "post_id" }
+    }
+  },
+  profile: {
+    columns: { id: z.number().int(), user_id: z.number().int(), email: z.string() }
+  },
+  comment: {
+    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() }
+  }
+})
+
+type DB = InferDatabase<typeof schema>
+const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+const orm = createOrm(db, schema)
+```
+
+## Query
+
+`findMany` and `findOne` accept `select`, `where`, `include`, `limit` and `offset`. Every argument is fully type-checked against the schema.
+
+```ts
+// where with Prisma-like operators: equality, in, notIn, gt/gte/lt/lte,
+// contains/startsWith/endsWith (strings), plus AND / OR / NOT logic.
+const users = await orm.user.findMany({
+  where: { id: { in: [1, 2, 3] }, name: { contains: "a" } },
+  limit: 10
+})
+
+// select narrows columns, include eager-loads relations
+const rows = await orm.user.findMany({
+  select: { name: true },
+  include: { posts: { include: { comments: true } } }
+})
+
+const user = await orm.user.findOne({ where: { id: 1 }, include: { posts: true } })
+```
+
+### Relations
+
+- `type: "many"` loads an array of children.
+- `type: "one"` loads a single child or `null`.
+- Nested includes recurse to any depth.
+- Children are loaded with one batched `IN` query per relation level (no N+1), then merged in memory.
+
+## Transactions
+
+```ts
+await orm.transaction(async (tx) => {
+  const user = await tx.user.findOne({ where: { id: 1 } })
+  // tx also exposes the raw Kysely transaction for writes
+  await tx.db.insertInto("post").values({ user_id: 1, title: "draft" }).execute()
+})
+```
+
+## Zod
+
+`orm.zod` (or the standalone `createZodSchema(schema)`) returns a `z.object` per model, reusable in ORPC procedures, react-hook-form resolvers, or any other runtime validator.
+
+```ts
+orm.zod.user.parse(input) // { id: number; name: string }
+const zod = createZodSchema(schema) // same, without an orm instance
+zod.post.parse(input)
+```
+
+## API
+
+| Export                      | Purpose                                               |
+| --------------------------- | ----------------------------------------------------- |
+| `defineSchema`              | Validate a schema and preserve literal relation types |
+| `createOrm(db, schema)`     | Build the ORM: models, `transaction`, `zod`, `db`     |
+| `createZodSchema(schema)`   | Emit a `z.object` per model                           |
+| `InferDatabase<S>`          | Derive the Kysely `Database` type from the schema     |
+| `InferDatabase<S>["model"]` | The row type of one model                             |
+
+## Performance
+
+- Root `select` pushes requested columns to SQL.
+- Relations load via one `IN` query per level, never N+1.
+- `limit` / `offset` are pushed to SQL.
+
+Not yet provided (out of scope for the first cut): write methods (`create`/`update`/`delete`), relation-level `where`, array operators (`has`/`hasEvery`/`hasSome`). Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.

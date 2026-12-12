@@ -1,0 +1,266 @@
+import type { Kysely } from "kysely"
+import type { z } from "zod"
+
+// ---------------------------------------------------------------------------
+// Schema definition (single source of truth: zod columns + relations)
+// ---------------------------------------------------------------------------
+
+export type RelationType = "one" | "many"
+
+export interface RelationDef {
+  table: string
+  type: RelationType
+  from: string
+  to: string
+}
+
+export interface ModelDef {
+  columns: z.ZodRawShape
+  relations?: Record<string, RelationDef>
+}
+
+export type OrmSchema = Record<string, ModelDef>
+
+export type TableName<S extends OrmSchema> = Extract<keyof S, string>
+
+export type ColumnsOf<S extends OrmSchema, T extends TableName<S>> = S[T]["columns"]
+
+export type Row<S extends OrmSchema, T extends TableName<S>> = {
+  [K in keyof ColumnsOf<S, T>]: z.output<ColumnsOf<S, T>[K]>
+}
+
+export type InferDatabase<S extends OrmSchema> = { [T in TableName<S>]: Row<S, T> }
+
+export type ColumnKey<S extends OrmSchema, T extends TableName<S>> = Extract<
+  keyof Row<S, T>,
+  string
+>
+
+export type RelationsOf<S extends OrmSchema, T extends TableName<S>> = S[T] extends {
+  relations: infer R
+}
+  ? R
+  : {}
+
+export type RelationKey<S extends OrmSchema, T extends TableName<S>> = Extract<
+  keyof RelationsOf<S, T>,
+  string
+>
+
+export type ChildOf<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>
+> = RelationsOf<S, T>[R] extends { table: infer C } ? Extract<C, TableName<S>> : never
+
+// ---------------------------------------------------------------------------
+// Where filters (Prisma-like)
+// ---------------------------------------------------------------------------
+
+export type FilterOps<V> = {
+  equals?: V
+  in?: readonly V[]
+  notIn?: readonly V[]
+  not?: V | FilterOps<V>
+  gt?: V
+  gte?: V
+  lt?: V
+  lte?: V
+} & (V extends string
+  ? { contains?: string; startsWith?: string; endsWith?: string }
+  : {})
+
+export type WhereArg<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: Row<S, T>[K] | FilterOps<Row<S, T>[K]>
+} & {
+  AND?: WhereArg<S, T>[] | WhereArg<S, T>
+  OR?: WhereArg<S, T>[] | WhereArg<S, T>
+  NOT?: WhereArg<S, T>[] | WhereArg<S, T>
+}
+
+// ---------------------------------------------------------------------------
+// select / include args
+// ---------------------------------------------------------------------------
+
+export type RelationArg<S extends OrmSchema, T extends TableName<S>> =
+  | true
+  | { select: SelectArg<S, T> }
+  | { include: IncludeArg<S, T> }
+  | { select: SelectArg<S, T>; include: IncludeArg<S, T> }
+
+export type SelectArg<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: true
+} & {
+  [R in RelationKey<S, T>]?: RelationArg<S, ChildOf<S, T, R>>
+}
+
+export type IncludeArg<S extends OrmSchema, T extends TableName<S>> = {
+  [R in RelationKey<S, T>]?: RelationArg<S, ChildOf<S, T, R>>
+}
+
+// ---------------------------------------------------------------------------
+// Result types
+// ---------------------------------------------------------------------------
+
+export type SelectedColumns<S extends OrmSchema, T extends TableName<S>, Sel> = {
+  [K in ColumnKey<S, T>]: K extends keyof Sel
+    ? Sel[K] extends true
+      ? K
+      : never
+    : never
+}[ColumnKey<S, T>]
+
+export type PickColumns<S extends OrmSchema, T extends TableName<S>, Sel> = [
+  Sel
+] extends [undefined]
+  ? Row<S, T>
+  : [keyof Sel] extends [never]
+    ? Row<S, T>
+    : Pick<Row<S, T>, Extract<SelectedColumns<S, T, Sel>, keyof Row<S, T>>>
+
+export type ChildResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Arg
+> = Arg extends true
+  ? Row<S, T>
+  : Arg extends { select: infer CS; include: infer CI }
+    ? RowResult<S, T, CS, CI>
+    : Arg extends { select: infer CS }
+      ? RowResult<S, T, CS, undefined>
+      : Arg extends { include: infer CI }
+        ? RowResult<S, T, undefined, CI>
+        : Row<S, T>
+
+export type RelResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>,
+  Arg
+> = RelationsOf<S, T>[R] extends { type: "many" }
+  ? Array<ChildResult<S, ChildOf<S, T, R>, Arg>>
+  : ChildResult<S, ChildOf<S, T, R>, Arg> | null
+
+export type RelationResultsFromSelect<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Sel
+> = [Sel] extends [undefined]
+  ? {}
+  : { [R in Extract<RelationKey<S, T>, keyof Sel>]: RelResult<S, T, R, Sel[R]> }
+
+export type RelationResultsFromInclude<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Inc
+> = [Inc] extends [undefined]
+  ? {}
+  : { [R in Extract<RelationKey<S, T>, keyof Inc>]: RelResult<S, T, R, Inc[R]> }
+
+export type RowResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Sel,
+  Inc
+> = PickColumns<S, T, Sel> &
+  RelationResultsFromSelect<S, T, Sel> &
+  RelationResultsFromInclude<S, T, Inc>
+
+// ---------------------------------------------------------------------------
+// Query args + results
+// ---------------------------------------------------------------------------
+
+export type FindManyArgs<S extends OrmSchema, T extends TableName<S>> = {
+  select?: SelectArg<S, T>
+  where?: WhereArg<S, T>
+  include?: IncludeArg<S, T>
+  limit?: number
+  offset?: number
+}
+
+export type FindManyResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Args extends FindManyArgs<S, T>
+> = Array<
+  RowResult<
+    S,
+    T,
+    "select" extends keyof Args ? Args["select"] : undefined,
+    "include" extends keyof Args ? Args["include"] : undefined
+  >
+>
+
+export type FindOneResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Args extends FindManyArgs<S, T>
+> = RowResult<
+  S,
+  T,
+  "select" extends keyof Args ? Args["select"] : undefined,
+  "include" extends keyof Args ? Args["include"] : undefined
+> | null
+
+export interface Model<S extends OrmSchema, T extends TableName<S>> {
+  findMany(): Promise<Array<Row<S, T>>>
+  findMany<Args extends FindManyArgs<S, T>>(
+    args: Args
+  ): Promise<FindManyResult<S, T, Args>>
+  findOne(): Promise<Row<S, T> | null>
+  findOne<Args extends FindManyArgs<S, T>>(
+    args: Args
+  ): Promise<FindOneResult<S, T, Args>>
+}
+
+export type ZodOf<S extends OrmSchema> = {
+  [T in TableName<S>]: z.ZodObject<ColumnsOf<S, T>>
+}
+
+export interface Orm<S extends OrmSchema> {
+  db: Kysely<InferDatabase<S>>
+  transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => Promise<R>
+  zod: ZodOf<S>
+}
+
+export type OrmWithModels<S extends OrmSchema> = Orm<S> & {
+  [T in TableName<S>]: Model<S, T>
+}
+
+// ---------------------------------------------------------------------------
+// Schema validation helper
+// ---------------------------------------------------------------------------
+
+type ValidateRelation<S extends OrmSchema, T extends TableName<S>, R> = R extends {
+  table: infer C
+  type: infer Ty
+  from: infer F
+  to: infer To
+}
+  ? C extends TableName<S>
+    ? F extends ColumnKey<S, T>
+      ? To extends ColumnKey<S, C>
+        ? Ty extends RelationType
+          ? R
+          : R & { error: `relation type must be 'one' | 'many'` }
+        : R & { error: `'${string & To}' is not a column of model '${string & C}'` }
+      : R & { error: `'${string & F}' is not a column of model '${string & T}'` }
+    : R & { error: `'${string & C}' is not a model in the schema` }
+  : R & { error: `relation must define table, type, from and to` }
+
+type ValidateSchema<S extends OrmSchema> = {
+  [T in TableName<S>]: S[T] extends { relations: infer Rels }
+    ? {
+        columns: ColumnsOf<S, T>
+        relations: {
+          [R in Extract<keyof Rels, string>]: ValidateRelation<S, T, Rels[R]>
+        }
+      }
+    : { columns: ColumnsOf<S, T> }
+}
+
+export function defineSchema<const S extends OrmSchema>(
+  schema: S & ValidateSchema<S>
+): S {
+  return schema
+}
