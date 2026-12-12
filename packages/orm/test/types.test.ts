@@ -3,15 +3,18 @@ import { expect, it } from "vitest"
 import {
   createZodSchema,
   defineSchema,
+  type CreateInput,
   type FindManyArgs,
   type FindManyResult,
   type FindOneResult,
-  type InferDatabase
+  type InferDatabase,
+  type UpdateInput
 } from "../src"
 
 const schema = defineSchema({
   user: {
     columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
     relations: {
       posts: { table: "post", type: "many", from: "id", to: "userId" },
       profile: { table: "profile", type: "one", from: "id", to: "userId" }
@@ -19,15 +22,18 @@ const schema = defineSchema({
   },
   post: {
     columns: { id: z.number().int(), userId: z.number().int(), title: z.string() },
+    defaults: ["id"],
     relations: {
       comments: { table: "comment", type: "many", from: "id", to: "postId" }
     }
   },
   profile: {
-    columns: { id: z.number().int(), userId: z.number().int(), email: z.string() }
+    columns: { id: z.number().int(), userId: z.number().int(), email: z.string() },
+    defaults: ["id"]
   },
   comment: {
-    columns: { id: z.number().int(), postId: z.number().int(), body: z.string() }
+    columns: { id: z.number().int(), postId: z.number().int(), body: z.string() },
+    defaults: ["id"]
   }
 })
 
@@ -159,4 +165,24 @@ it("rejects unknown columns, relations and operators", () => {
   const badVal: FindManyArgs<typeof schema, "user"> = { where: { id: "not-a-number" } }
 
   expect([badCol, badRel, badOp, badVal]).toHaveLength(4)
+})
+
+it("create input omits database defaults, update input is partial", () => {
+  type Create = CreateInput<typeof schema, "user">
+  check<Both<Create, { name: string }>>()
+
+  type Update = UpdateInput<typeof schema, "user">
+  const ok: Update = { name: "x" }
+  const okEmpty: Update = {}
+  expect([ok, okEmpty]).toBeDefined()
+})
+
+it("rejects creating with a default column or updating with an unknown column", () => {
+  // @ts-expect-error id is a database default
+  const badCreate: CreateInput<typeof schema, "user"> = { id: 1, name: "x" }
+
+  // @ts-expect-error unknown column in update
+  const badUpdate: UpdateInput<typeof schema, "user"> = { nope: "x" }
+
+  expect([badCreate, badUpdate]).toHaveLength(2)
 })

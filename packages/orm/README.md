@@ -73,6 +73,56 @@ const user = await orm.user.findOne({ where: { id: 1 }, include: { posts: true }
 - Nested includes recurse to any depth.
 - Children are loaded with one batched `IN` query per relation level (no N+1), then merged in memory.
 
+## Writes
+
+`create`, `createMany`, `update`, `remove`, `restore`, and `destroy` all return the affected rows.
+
+```ts
+const user = await orm.user.create({ data: { name: "alice" } }) // omit db defaults
+const users = await orm.user.createMany({ data: [{ name: "b" }, { name: "c" }] })
+const updated = await orm.user.update({ where: { id: 1 }, data: { name: "renamed" } })
+const removed = await orm.user.remove({ where: { id: 1 } }) // soft delete (see below)
+const restored = await orm.user.restore({ where: { id: 1 } }) // undo soft delete
+const gone = await orm.user.destroy({ where: { id: 1 } }) // hard delete
+```
+
+Columns the database fills on insert (serial primary keys, `created_at` defaults) are declared with `defaults` and left out of `create`/`createMany` input, so the type doesn't force you to fabricate an `id`. `update` data is a partial column set.
+
+### Soft delete
+
+Pass `softDelete` as the column name. Every model must declare that column as a nullable timestamp. Reads filter soft-deleted rows out automatically (including loaded relations), `remove` stamps the column, `restore` clears it, and `destroy` hard-deletes regardless.
+
+```ts
+const schema = defineSchema(
+  {
+    user: {
+      columns: {
+        id: z.number().int(),
+        name: z.string(),
+        deletedAt: z.date().nullable()
+      },
+      defaults: ["id", "deletedAt"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: {
+        id: z.number().int(),
+        user_id: z.number().int(),
+        title: z.string(),
+        deletedAt: z.date().nullable()
+      },
+      defaults: ["id", "deletedAt"]
+    }
+  },
+  { softDelete: "deletedAt" }
+)
+
+await orm.user.remove({ where: { id: 1 } }) // sets deletedAt, row hidden from reads
+await orm.user.restore({ where: { id: 1 } }) // clears deletedAt, row visible again
+```
+
+The `deletedAt` column should be `timestamptz` (nullable) in Postgres. Use `z.date().nullable()` for a `Date`, or `z.string().nullable()` for ISO strings. `null` means active; a timestamp means deleted at that moment.
+
 ## Transactions
 
 ```ts
@@ -104,6 +154,7 @@ Scalar columns are required. Relation fields are optional so the same schema val
 | `defineSchema`              | Validate a schema and preserve literal relation types |
 | `createOrm(db, schema)`     | Build the ORM: models, `transaction`, `zod`, `db`     |
 | `createZodSchema(schema)`   | Emit a `z.object` per model                           |
+| `defineSchema(schema, cfg)` | `cfg.softDelete` names the soft-delete column         |
 | `InferDatabase<S>`          | Derive the Kysely `Database` type from the schema     |
 | `InferDatabase<S>["model"]` | The row type of one model                             |
 
@@ -113,4 +164,4 @@ Scalar columns are required. Relation fields are optional so the same schema val
 - Relations load via one `IN` query per level, never N+1.
 - `limit` / `offset` are pushed to SQL.
 
-Not yet provided (out of scope for the first cut): write methods (`create`/`update`/`delete`), relation-level `where`, array operators (`has`/`hasEvery`/`hasSome`). Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.
+Not yet provided (out of scope for this cut): relation-level `where`, array operators (`has`/`hasEvery`/`hasSome`), and a way to read soft-deleted rows directly. Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.

@@ -7,6 +7,7 @@ import { createOrm, defineSchema } from "../src"
 const schema = defineSchema({
   user: {
     columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
     relations: {
       posts: { table: "post", type: "many", from: "id", to: "user_id" },
       profile: { table: "profile", type: "one", from: "id", to: "user_id" }
@@ -14,15 +15,18 @@ const schema = defineSchema({
   },
   post: {
     columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
     relations: {
       comments: { table: "comment", type: "many", from: "id", to: "post_id" }
     }
   },
   profile: {
-    columns: { id: z.number().int(), user_id: z.number().int(), email: z.string() }
+    columns: { id: z.number().int(), user_id: z.number().int(), email: z.string() },
+    defaults: ["id"]
   },
   comment: {
-    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() }
+    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+    defaults: ["id"]
   }
 })
 
@@ -213,5 +217,138 @@ describe("zod", () => {
     expect(() =>
       orm.zod.user.parse({ id: 1, name: "x", posts: [{ id: "bad", user_id: 1 }] })
     ).toThrow()
+  })
+})
+
+describe("write methods", () => {
+  it("create inserts and returns the row", async () => {
+    const row = await orm.user.create({ data: { name: "carol" } })
+    expect(row).toMatchObject({ name: "carol" })
+    expect(row.id).toBeGreaterThan(2)
+    const found = await orm.user.findOne({ where: { id: row.id } })
+    expect(found).toEqual(row)
+  })
+
+  it("createMany inserts several rows in one query", async () => {
+    const rows = await orm.user.createMany({ data: [{ name: "d1" }, { name: "d2" }] })
+    expect(rows).toHaveLength(2)
+    expect(rows.map((r) => r.name).sort()).toEqual(["d1", "d2"])
+    const all = await orm.user.findMany()
+    expect(all.some((u) => u.name === "d1")).toBe(true)
+  })
+
+  it("update changes matching rows and returns them", async () => {
+    const rows = await orm.user.update({
+      where: { name: "bob" },
+      data: { name: "bob-renamed" }
+    })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].name).toBe("bob-renamed")
+    const bob = await orm.user.findOne({ where: { name: "bob-renamed" } })
+    expect(bob).not.toBeNull()
+  })
+
+  it("destroy hard-deletes matching rows", async () => {
+    const rows = await orm.user.destroy({ where: { name: "d1" } })
+    expect(rows).toHaveLength(1)
+    const gone = await orm.user.findOne({ where: { name: "d1" } })
+    expect(gone).toBeNull()
+  })
+})
+
+describe("soft delete", () => {
+  const softSchema = defineSchema(
+    {
+      user: {
+        columns: {
+          id: z.number().int(),
+          name: z.string(),
+          deleted_at: z.string().nullable()
+        },
+        defaults: ["id", "deleted_at"],
+        relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+      },
+      post: {
+        columns: {
+          id: z.number().int(),
+          user_id: z.number().int(),
+          title: z.string(),
+          deleted_at: z.string().nullable()
+        },
+        defaults: ["id", "deleted_at"]
+      }
+    },
+    { softDelete: "deleted_at" }
+  )
+
+  let softOrm: ReturnType<typeof createOrm<typeof softSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .addColumn("deleted_at", "timestamptz")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .addColumn("deleted_at", "timestamptz")
+      .execute()
+
+    softOrm = createOrm(db, softSchema)
+  })
+
+  it("remove soft-deletes and hides the row from reads", async () => {
+    const created = await softOrm.user.create({ data: { name: "ghost" } })
+    expect(created.deleted_at).toBeNull()
+
+    const removed = await softOrm.user.remove({ where: { id: created.id } })
+    expect(removed).toHaveLength(1)
+    expect(removed[0].deleted_at).not.toBeNull()
+
+    expect(await softOrm.user.findOne({ where: { id: created.id } })).toBeNull()
+    expect(await softOrm.user.findMany()).toHaveLength(0)
+  })
+
+  it("restore clears the flag and makes the row visible again", async () => {
+    const created = await softOrm.user.create({ data: { name: "phoenix" } })
+    await softOrm.user.remove({ where: { id: created.id } })
+    expect(await softOrm.user.findOne({ where: { id: created.id } })).toBeNull()
+
+    const restored = await softOrm.user.restore({ where: { id: created.id } })
+    expect(restored).toHaveLength(1)
+    expect(restored[0].deleted_at).toBeNull()
+    expect(await softOrm.user.findOne({ where: { id: created.id } })).not.toBeNull()
+  })
+
+  it("destroy hard-deletes even a soft-deleted row", async () => {
+    const created = await softOrm.user.create({ data: { name: "doomed" } })
+    await softOrm.user.remove({ where: { id: created.id } })
+    const deleted = await softOrm.user.destroy({ where: { id: created.id } })
+    expect(deleted).toHaveLength(1)
+    // even a restore can't bring back a hard-deleted row
+    expect(await softOrm.user.restore({ where: { id: created.id } })).toHaveLength(0)
+  })
+
+  it("filters soft-deleted rows out of relations", async () => {
+    const user = await softOrm.user.create({ data: { name: "rel" } })
+    const p1 = await softOrm.post.create({ data: { user_id: user.id, title: "keep" } })
+    const p2 = await softOrm.post.create({ data: { user_id: user.id, title: "drop" } })
+    await softOrm.post.remove({ where: { id: p2.id } })
+
+    const rows = await softOrm.user.findMany({
+      where: { id: user.id },
+      include: { posts: true }
+    })
+    expect(rows[0].posts.map((p) => p.title)).toEqual(["keep"])
+    expect(rows[0].posts.some((p) => p.id === p1.id)).toBe(true)
+    expect(rows[0].posts.some((p) => p.id === p2.id)).toBe(false)
   })
 })

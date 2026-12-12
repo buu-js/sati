@@ -1,22 +1,92 @@
 import type { Kysely } from "kysely"
 import { loadRows } from "./include"
-import type { FindManyArgs, Model, OrmSchema, TableName } from "./types"
+import { applyWhere } from "./where"
+import type {
+  CreateArgs,
+  CreateManyArgs,
+  DeleteArgs,
+  FindManyArgs,
+  Model,
+  OrmSchema,
+  TableName,
+  UpdateArgs
+} from "./types"
 
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
   db: Kysely<any>,
   schema: S,
-  table: T
+  table: T,
+  softDelete?: string
 ): Model<S, T> {
+  const filterActive = (qb: any) => (softDelete ? qb.where(softDelete, "is", null) : qb)
+
   return {
     findMany: async (args?: FindManyArgs<S, T>) => {
-      return (await loadRows(db, schema, table, (args ?? {}) as never)) as never
+      return (await loadRows(
+        db,
+        schema,
+        table,
+        (args ?? {}) as never,
+        softDelete
+      )) as never
     },
     findOne: async (args?: FindManyArgs<S, T>) => {
-      const rows = await loadRows(db, schema, table, {
-        ...(args ?? {}),
-        limit: 1
-      } as never)
+      const rows = await loadRows(
+        db,
+        schema,
+        table,
+        { ...(args ?? {}), limit: 1 } as never,
+        softDelete
+      )
       return (rows[0] ?? null) as never
+    },
+    create: async ({ data }: CreateArgs<S, T>) => {
+      const rows = await db
+        .insertInto(table)
+        .values(data as never)
+        .returningAll()
+        .execute()
+      return rows[0] as never
+    },
+    createMany: async ({ data }: CreateManyArgs<S, T>) => {
+      return (await db
+        .insertInto(table)
+        .values(data as never)
+        .returningAll()
+        .execute()) as never
+    },
+    update: async ({ where, data }: UpdateArgs<S, T>) => {
+      let qb: any = db.updateTable(table).set(data as never)
+      qb = applyWhere(qb, where as never)
+      qb = filterActive(qb)
+      return (await qb.returningAll().execute()) as never
+    },
+    remove: async ({ where }: DeleteArgs<S, T>) => {
+      if (!softDelete) {
+        throw new Error(
+          `remove() requires softDelete config: defineSchema(schema, { softDelete: "deletedAt" })`
+        )
+      }
+      let qb: any = db.updateTable(table).set({ [softDelete]: new Date() } as never)
+      qb = applyWhere(qb, where as never)
+      qb = qb.where(softDelete, "is", null)
+      return (await qb.returningAll().execute()) as never
+    },
+    restore: async ({ where }: DeleteArgs<S, T>) => {
+      if (!softDelete) {
+        throw new Error(
+          `restore() requires softDelete config: defineSchema(schema, { softDelete: "deletedAt" })`
+        )
+      }
+      let qb: any = db.updateTable(table).set({ [softDelete]: null } as never)
+      qb = applyWhere(qb, where as never)
+      qb = qb.where(softDelete, "is not", null)
+      return (await qb.returningAll().execute()) as never
+    },
+    destroy: async ({ where }: DeleteArgs<S, T>) => {
+      let qb: any = db.deleteFrom(table)
+      qb = applyWhere(qb, where as never)
+      return (await qb.returningAll().execute()) as never
     }
   } as Model<S, T>
 }

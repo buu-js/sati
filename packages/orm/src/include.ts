@@ -105,7 +105,8 @@ async function attachRelations(
   table: string,
   rows: RowRecord[],
   select?: AnySelect,
-  include?: AnyInclude
+  include?: AnyInclude,
+  softDelete?: string
 ): Promise<void> {
   const relations = schema[table]?.relations
   if (!relations) return
@@ -134,9 +135,18 @@ async function attachRelations(
     let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(rel.table)
     qb = cols ? qb.select(cols) : qb.selectAll()
     qb = qb.where(rel.to, "in", keys)
+    if (softDelete) qb = qb.where(softDelete, "is", null)
     const children: RowRecord[] = await qb.execute()
 
-    await attachRelations(db, schema, rel.table, children, childSel, childInc)
+    await attachRelations(
+      db,
+      schema,
+      rel.table,
+      children,
+      childSel,
+      childInc,
+      softDelete
+    )
 
     const byKey = groupByKey(children, rel.to)
     for (const row of rows) {
@@ -155,7 +165,8 @@ export async function loadRows(
   db: Kysely<any>,
   schema: OrmSchema,
   table: string,
-  options: LoadOptions
+  options: LoadOptions,
+  softDelete?: string
 ): Promise<RowRecord[]> {
   const { select, include, where, limit, offset } = options
   const cols = requiredColumns(schema, table, select, include)
@@ -163,10 +174,11 @@ export async function loadRows(
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
   qb = cols ? qb.select(cols) : qb.selectAll()
   qb = applyWhere(qb, where as never)
+  if (softDelete) qb = qb.where(softDelete, "is", null)
   if (limit !== undefined) qb = qb.limit(limit)
   if (offset !== undefined) qb = qb.offset(offset)
 
   const rows: RowRecord[] = await qb.execute()
-  await attachRelations(db, schema, table, rows, select, include)
+  await attachRelations(db, schema, table, rows, select, include, softDelete)
   return shapeRows(schema, table, rows, select)
 }

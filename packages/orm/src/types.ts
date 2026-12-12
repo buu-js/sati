@@ -17,6 +17,8 @@ export interface RelationDef {
 export interface ModelDef {
   columns: z.ZodRawShape
   relations?: Record<string, RelationDef>
+  /** Columns the database fills on insert (serial PKs, defaults). Omitted from create input. */
+  defaults?: readonly string[]
 }
 
 export type OrmSchema = Record<string, ModelDef>
@@ -76,6 +78,48 @@ export type WhereArg<S extends OrmSchema, T extends TableName<S>> = {
   AND?: WhereArg<S, T>[] | WhereArg<S, T>
   OR?: WhereArg<S, T>[] | WhereArg<S, T>
   NOT?: WhereArg<S, T>[] | WhereArg<S, T>
+}
+
+// ---------------------------------------------------------------------------
+// Write input types
+// ---------------------------------------------------------------------------
+
+export type InputOf<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]: z.input<ColumnsOf<S, T>[K]>
+}
+
+export type DefaultsOf<S extends OrmSchema, T extends TableName<S>> = S[T] extends {
+  defaults: readonly (infer D)[]
+}
+  ? Extract<D, ColumnKey<S, T>>
+  : never
+
+/** Columns the caller provides on insert: everything except database defaults. */
+export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
+  InputOf<S, T>,
+  DefaultsOf<S, T>
+>
+
+/** Partial column set for update: only the fields being changed. */
+export type UpdateInput<S extends OrmSchema, T extends TableName<S>> = Partial<
+  InputOf<S, T>
+>
+
+export type CreateArgs<S extends OrmSchema, T extends TableName<S>> = {
+  data: CreateInput<S, T>
+}
+
+export type CreateManyArgs<S extends OrmSchema, T extends TableName<S>> = {
+  data: readonly CreateInput<S, T>[]
+}
+
+export type UpdateArgs<S extends OrmSchema, T extends TableName<S>> = {
+  where: WhereArg<S, T>
+  data: UpdateInput<S, T>
+}
+
+export type DeleteArgs<S extends OrmSchema, T extends TableName<S>> = {
+  where: WhereArg<S, T>
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +255,15 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   findOne<Args extends FindManyArgs<S, T>>(
     args: Args
   ): Promise<FindOneResult<S, T, Args>>
+  create(args: CreateArgs<S, T>): Promise<Row<S, T>>
+  createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
+  update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>
+  /** Soft delete: marks rows with the schema's softDelete flag. Requires `softDelete` config. */
+  remove(args: DeleteArgs<S, T>): Promise<Array<Row<S, T>>>
+  /** Undoes a soft delete by clearing the flag. Requires `softDelete` config. */
+  restore(args: DeleteArgs<S, T>): Promise<Array<Row<S, T>>>
+  /** Hard delete: removes rows permanently, regardless of softDelete. */
+  destroy(args: DeleteArgs<S, T>): Promise<Array<Row<S, T>>>
 }
 
 // Recursive output shape of a zod model: scalar columns plus loaded relations.
@@ -274,8 +327,25 @@ type ValidateSchema<S extends OrmSchema> = {
     : { columns: ColumnsOf<S, T> }
 }
 
+export interface SchemaConfig {
+  /**
+   * Column name used as the soft-delete marker. When set, reads filter out
+   * soft-deleted rows, `remove` sets this column, `restore` clears it.
+   * The column must be a nullable timestamp (`Date | null` or `string | null`).
+   */
+  softDelete?: string
+}
+
+const softDeleteRegistry = new WeakMap<object, string>()
+
+export function getSoftDelete(schema: object): string | undefined {
+  return softDeleteRegistry.get(schema)
+}
+
 export function defineSchema<const S extends OrmSchema>(
-  schema: S & ValidateSchema<S>
+  schema: S & ValidateSchema<S>,
+  config?: SchemaConfig
 ): S {
+  if (config?.softDelete) softDeleteRegistry.set(schema, config.softDelete)
   return schema
 }
