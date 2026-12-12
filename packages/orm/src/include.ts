@@ -9,14 +9,31 @@ type AnySelect = Record<string, unknown>
 type AnyInclude = Record<string, unknown>
 type AnyRelationArg =
   | true
-  | { select?: AnySelect; include?: AnyInclude; where?: unknown }
+  | {
+      select?: AnySelect
+      include?: AnyInclude
+      where?: unknown
+      orderBy?: unknown
+    }
 
 export interface LoadOptions {
   select?: AnySelect
   include?: AnyInclude
   where?: unknown
+  orderBy?: unknown
   limit?: number
   offset?: number
+}
+
+function applyOrderBy(qb: any, orderBy: unknown): any {
+  if (!orderBy) return qb
+  const entries = Array.isArray(orderBy) ? orderBy : [orderBy]
+  for (const entry of entries as Array<Record<string, "asc" | "desc">>) {
+    for (const [column, direction] of Object.entries(entry)) {
+      qb = qb.orderBy(column, direction)
+    }
+  }
+  return qb
 }
 
 function relationNames(schema: OrmSchema, table: string): Set<string> {
@@ -121,6 +138,7 @@ async function attachRelations(
     const childSel = arg === true || arg === undefined ? undefined : arg.select
     const childInc = arg === true || arg === undefined ? undefined : arg.include
     const childWhere = arg === true || arg === undefined ? undefined : arg.where
+    const childOrderBy = arg === true || arg === undefined ? undefined : arg.orderBy
 
     const keys = [
       ...new Set(
@@ -139,6 +157,7 @@ async function attachRelations(
     qb = cols ? qb.select(cols) : qb.selectAll()
     qb = qb.where(rel.to, "in", keys)
     if (childWhere) qb = applyWhere(qb, childWhere as never)
+    if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
     if (softDelete) qb = qb.where(softDelete, "is", null)
     const children: RowRecord[] = await qb.execute()
 
@@ -172,13 +191,14 @@ export async function loadRows(
   options: LoadOptions,
   softDelete?: string
 ): Promise<RowRecord[]> {
-  const { select, include, where, limit, offset } = options
+  const { select, include, where, orderBy, limit, offset } = options
   const cols = requiredColumns(schema, table, select, include)
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
   qb = cols ? qb.select(cols) : qb.selectAll()
   qb = applyWhere(qb, where as never)
   if (softDelete) qb = qb.where(softDelete, "is", null)
+  if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (limit !== undefined) qb = qb.limit(limit)
   if (offset !== undefined) qb = qb.offset(offset)
 

@@ -80,6 +80,15 @@ export type WhereArg<S extends OrmSchema, T extends TableName<S>> = {
   NOT?: WhereArg<S, T>[] | WhereArg<S, T>
 }
 
+export type OrderByEntry<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: "asc" | "desc"
+}
+
+/** A single sort object or an array of them (later entries break ties). */
+export type OrderByArg<S extends OrmSchema, T extends TableName<S>> =
+  | OrderByEntry<S, T>
+  | ReadonlyArray<OrderByEntry<S, T>>
+
 // ---------------------------------------------------------------------------
 // Write input types
 // ---------------------------------------------------------------------------
@@ -122,19 +131,25 @@ export type DeleteArgs<S extends OrmSchema, T extends TableName<S>> = {
   where: WhereArg<S, T>
 }
 
+export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
+  where?: WhereArg<S, T>
+}
+
 // ---------------------------------------------------------------------------
 // select / include args
 // ---------------------------------------------------------------------------
 
+type RelationFilters<S extends OrmSchema, T extends TableName<S>> = {
+  where?: WhereArg<S, T>
+  orderBy?: OrderByArg<S, T>
+}
+
 export type RelationArg<S extends OrmSchema, T extends TableName<S>> =
   | true
-  | { select: SelectArg<S, T> }
-  | { include: IncludeArg<S, T> }
-  | { where: WhereArg<S, T> }
-  | { select: SelectArg<S, T>; include: IncludeArg<S, T> }
-  | { select: SelectArg<S, T>; where: WhereArg<S, T> }
-  | { include: IncludeArg<S, T>; where: WhereArg<S, T> }
-  | { select: SelectArg<S, T>; include: IncludeArg<S, T>; where: WhereArg<S, T> }
+  | RelationFilters<S, T>
+  | ({ select: SelectArg<S, T> } & RelationFilters<S, T>)
+  | ({ include: IncludeArg<S, T> } & RelationFilters<S, T>)
+  | ({ select: SelectArg<S, T>; include: IncludeArg<S, T> } & RelationFilters<S, T>)
 
 export type SelectArg<S extends OrmSchema, T extends TableName<S>> = {
   [K in ColumnKey<S, T>]?: true
@@ -221,6 +236,7 @@ export type FindManyArgs<S extends OrmSchema, T extends TableName<S>> = {
   select?: SelectArg<S, T>
   where?: WhereArg<S, T>
   include?: IncludeArg<S, T>
+  orderBy?: OrderByArg<S, T>
   limit?: number
   offset?: number
 }
@@ -258,6 +274,7 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   findOne<Args extends FindManyArgs<S, T>>(
     args: Args
   ): Promise<FindOneResult<S, T, Args>>
+  count(args?: CountArgs<S, T>): Promise<number>
   create(args: CreateArgs<S, T>): Promise<Row<S, T>>
   createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
   update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>

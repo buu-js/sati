@@ -2,6 +2,7 @@ import type { Kysely } from "kysely"
 import { loadRows } from "./include"
 import { applyWhere } from "./where"
 import type {
+  CountArgs,
   CreateArgs,
   CreateManyArgs,
   DeleteArgs,
@@ -39,6 +40,14 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         softDelete
       )
       return (rows[0] ?? null) as never
+    },
+    count: async (args?: CountArgs<S, T>) => {
+      let qb: any = db.selectFrom(table)
+      qb = qb.select(db.fn.countAll().as("count"))
+      qb = applyWhere(qb, (args?.where ?? {}) as never)
+      qb = filterActive(qb)
+      const rows = await qb.execute()
+      return Number(rows[0]?.count ?? 0)
     },
     create: async ({ data }: CreateArgs<S, T>) => {
       const rows = await db

@@ -228,3 +228,24 @@ it("rejects an unknown column in relation where", () => {
   const badWhere: WhereArg<typeof schema, "post"> = { nope: 1 }
   expect(badWhere).toBeDefined()
 })
+
+it("orderBy accepts columns and directions", () => {
+  const ok: FindManyArgs<typeof schema, "user"> = { orderBy: { name: "desc" } }
+  const okArr: FindManyArgs<typeof schema, "user"> = {
+    orderBy: [{ name: "asc" }, { id: "desc" }]
+  }
+  const okRel: FindManyArgs<typeof schema, "user"> = {
+    include: { posts: { orderBy: { title: "asc" } } }
+  }
+  expect([ok, okArr, okRel]).toBeDefined()
+})
+
+it("rejects invalid orderBy", () => {
+  // @ts-expect-error unknown column
+  const badCol: FindManyArgs<typeof schema, "user"> = { orderBy: { nope: "asc" } }
+
+  // @ts-expect-error invalid direction
+  const badDir: FindManyArgs<typeof schema, "user"> = { orderBy: { name: "up" } }
+
+  expect([badCol, badDir]).toHaveLength(2)
+})

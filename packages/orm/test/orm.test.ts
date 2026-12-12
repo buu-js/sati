@@ -389,3 +389,109 @@ describe("relation-level where", () => {
     expect(row?.posts.map((p) => p.title)).toEqual(["a1"])
   })
 })
+
+describe("orderBy and count", () => {
+  const sortSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"],
+      relations: {
+        comments: { table: "comment", type: "many", from: "id", to: "post_id" }
+      }
+    },
+    comment: {
+      columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  let so: ReturnType<typeof createOrm<typeof sortSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .execute()
+    await db.schema
+      .createTable("comment")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("post_id", "integer")
+      .addColumn("body", "text")
+      .execute()
+
+    await db
+      .insertInto("user")
+      .values([{ name: "alice" }, { name: "bob" }, { name: "carol" }])
+      .execute()
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: 1, title: "a1" },
+        { user_id: 1, title: "a2" },
+        { user_id: 2, title: "b1" }
+      ])
+      .execute()
+    await db
+      .insertInto("comment")
+      .values([
+        { post_id: 1, body: "c1" },
+        { post_id: 1, body: "c2" },
+        { post_id: 3, body: "c3" }
+      ])
+      .execute()
+
+    so = createOrm(db, sortSchema)
+  })
+
+  it("orders root rows ascending", async () => {
+    const rows = await so.user.findMany({ orderBy: { name: "asc" } })
+    expect(rows.map((u) => u.name)).toEqual(["alice", "bob", "carol"])
+  })
+
+  it("orders descending and accepts arrays", async () => {
+    const rows = await so.user.findMany({ orderBy: [{ name: "desc" }] })
+    expect(rows.map((u) => u.name)).toEqual(["carol", "bob", "alice"])
+  })
+
+  it("orders a relation's children", async () => {
+    const rows = await so.user.findMany({
+      where: { name: "alice" },
+      include: { posts: { orderBy: { title: "desc" } } }
+    })
+    expect(rows[0].posts.map((p) => p.title)).toEqual(["a2", "a1"])
+  })
+
+  it("orders nested relation children", async () => {
+    const rows = await so.user.findMany({
+      where: { name: "alice" },
+      include: { posts: { include: { comments: { orderBy: { body: "desc" } } } } }
+    })
+    const a1 = rows[0].posts.find((p) => p.title === "a1")!
+    expect(a1.comments.map((c) => c.body)).toEqual(["c2", "c1"])
+  })
+
+  it("counts all rows", async () => {
+    expect(await so.user.count()).toBe(3)
+  })
+
+  it("counts with a where filter", async () => {
+    expect(await so.user.count({ where: { name: "alice" } })).toBe(1)
+    expect(await so.user.count({ where: { name: { contains: "o" } } })).toBe(2)
+  })
+})

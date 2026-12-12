@@ -47,7 +47,7 @@ const orm = createOrm(db, schema)
 
 ## Query
 
-`findMany` and `findOne` accept `select`, `where`, `include`, `limit` and `offset`. Every argument is fully type-checked against the schema.
+`findMany` and `findOne` accept `select`, `where`, `include`, `orderBy`, `limit` and `offset`. Every argument is fully type-checked against the schema. `count` returns the number of matching rows.
 
 ```ts
 // where with Prisma-like operators: equality, in, notIn, gt/gte/lt/lte,
@@ -64,6 +64,15 @@ const rows = await orm.user.findMany({
 })
 
 const user = await orm.user.findOne({ where: { id: 1 }, include: { posts: true } })
+
+// sort by one column or many (later entries break ties), at root or on a relation
+const sorted = await orm.user.findMany({
+  orderBy: [{ name: "asc" }],
+  include: { posts: { orderBy: { title: "desc" } } }
+})
+
+// count matching rows without loading them
+const total = await orm.user.count({ where: { name: { contains: "a" } } })
 ```
 
 ### Relations
