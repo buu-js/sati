@@ -116,6 +116,18 @@ describe.skipIf(!url)("postgres smoke", () => {
     expect(rows.map((u) => u.name)).toEqual(["alice"])
   })
 
+  it("relation filter: every is vacuously true for empty relations", async () => {
+    // carol has posts (c1), bob has posts (b1); a user with no posts matches every.
+    await db.insertInto("user").values({ name: "empty" }).execute()
+    const orm = createOrm(db, schema)
+    const rows = await orm.user.findMany({
+      where: { posts: { every: { title: { startsWith: "z" } } } },
+      orderBy: { id: "asc" }
+    })
+    // "empty" has no posts -> vacuous truth, matches. No one else has all posts starting with 'z'.
+    expect(rows.map((u) => u.name)).toEqual(["empty"])
+  })
+
   it("array operators", async () => {
     const orm = createOrm(db, schema)
     const hasRed = await orm.post.findMany({
@@ -135,6 +147,48 @@ describe.skipIf(!url)("postgres smoke", () => {
       orderBy: { id: "asc" }
     })
     expect(hasEvery.map((p) => p.title)).toEqual(["a1"])
+  })
+
+  it("array operators on uuid[] use the zod-derived cast", async () => {
+    await db.schema.dropTable("doc").ifExists().execute()
+    await db.schema
+      .createTable("doc")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("refs", sql`uuid[]`)
+      .execute()
+    await db
+      .insertInto("doc")
+      .values([
+        {
+          refs: [
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222"
+          ]
+        },
+        { refs: ["22222222-2222-2222-2222-222222222222"] }
+      ])
+      .execute()
+
+    const docSchema = defineSchema({
+      doc: {
+        columns: { id: z.number().int(), refs: z.array(z.uuid()) },
+        defaults: ["id"]
+      }
+    })
+    const orm = createOrm(db, docSchema)
+    const rows = await orm.doc.findMany({
+      where: {
+        refs: {
+          hasEvery: [
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222"
+          ]
+        }
+      }
+    })
+    expect(rows).toHaveLength(1)
+
+    await db.schema.dropTable("doc").execute()
   })
 
   it("atomic updates via bound params", async () => {

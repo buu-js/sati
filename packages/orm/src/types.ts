@@ -133,16 +133,26 @@ export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
   DefaultsOf<S, T>
 >
 
-// a child in a nested create omits its foreign key; the ORM fills it from the
-// parent. Recursive: a child may itself nest children to any depth.
+// the child foreign key is filled from the parent; omit it from child input.
+type ChildForeignKey<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>
+> = RelationsOf<S, T>[R] extends { to: infer To } ? Extract<To, string> : never
+
+// a flat child in `createMany` (no nested relations), FK omitted
+type FlatChild<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>
+> = Omit<CreateInput<S, ChildOf<S, T, R>>, ChildForeignKey<S, T, R>>
+
+// a child in `create`; recursive: it may itself nest children to any depth
 type NestedChild<
   S extends OrmSchema,
   T extends TableName<S>,
   R extends RelationKey<S, T>
-> = Omit<
-  NestedCreateInput<S, ChildOf<S, T, R>>,
-  RelationsOf<S, T>[R] extends { to: infer To } ? Extract<To, string> : never
->
+> = Omit<NestedCreateInput<S, ChildOf<S, T, R>>, ChildForeignKey<S, T, R>>
 
 /** Nested relation writes: `create` children in the same operation, any depth. */
 export type NestedCreateInput<
@@ -150,8 +160,15 @@ export type NestedCreateInput<
   T extends TableName<S>
 > = CreateInput<S, T> & {
   [R in RelationKey<S, T>]?: RelationsOf<S, T>[R] extends { type: "many" }
-    ? { create: readonly NestedChild<S, T, R>[] }
-    : { create: NestedChild<S, T, R> }
+    ? {
+        create?: readonly NestedChild<S, T, R>[]
+        createMany?: { data: readonly FlatChild<S, T, R>[] }
+        connect?: readonly WhereArg<S, ChildOf<S, T, R>>[]
+      }
+    : {
+        create?: NestedChild<S, T, R>
+        connect?: WhereArg<S, ChildOf<S, T, R>>
+      }
 }
 
 export type AtomicOps<V> = {

@@ -133,9 +133,16 @@ const rows = await orm.user.findMany({
 ```ts
 const user = await orm.user.create({ data: { name: "alice" } }) // omit db defaults
 
-// nested create: children written in the same transaction, FK filled automatically
+// nested create: children written in the same transaction, FK filled automatically.
+// create recurses to any depth; createMany bulk-inserts; connect re-parents rows.
 const withPosts = await orm.user.create({
-  data: { name: "alice", posts: { create: [{ title: "p1" }, { title: "p2" }] } }
+  data: {
+    name: "alice",
+    posts: { create: [{ title: "p1", comments: { create: [{ body: "c1" }] } }] }
+  }
+})
+const connectExisting = await orm.user.create({
+  data: { name: "bob", posts: { connect: [{ id: 1 }, { id: 2 }] } }
 })
 
 const users = await orm.user.createMany({ data: [{ name: "b" }, { name: "c" }] })

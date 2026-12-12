@@ -927,3 +927,70 @@ describe("nested writes", () => {
 
 // Array operators (has/hasEvery/hasSome) execute against real Postgres in
 // test/pg.smoke.test.ts; pg-mem cannot create text[] columns.
+
+describe("nested connect and createMany", () => {
+  const csSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  let co: ReturnType<typeof createOrm<typeof csSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .execute()
+    // orphan posts to connect later
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: 0, title: "p1" },
+        { user_id: 0, title: "p2" }
+      ])
+      .execute()
+    co = createOrm(db, csSchema)
+  })
+
+  it("createMany bulk-inserts children", async () => {
+    const user = await co.user.create({
+      data: {
+        name: "alice",
+        posts: { createMany: { data: [{ title: "x" }, { title: "y" }] } }
+      }
+    })
+    const posts = await co.post.findMany({
+      where: { user_id: user.id },
+      orderBy: { id: "asc" }
+    })
+    expect(posts.map((p) => p.title)).toEqual(["x", "y"])
+  })
+
+  it("connect re-parents existing rows", async () => {
+    const user = await co.user.create({
+      data: { name: "bob", posts: { connect: [{ id: 1 }, { id: 2 }] } }
+    })
+    const posts = await co.post.findMany({
+      where: { user_id: user.id },
+      orderBy: { id: "asc" }
+    })
+    expect(posts.map((p) => p.title)).toEqual(["p1", "p2"])
+  })
+})

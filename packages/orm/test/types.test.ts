@@ -390,3 +390,16 @@ it("nested select and include compile to arbitrary depth", () => {
   }
   expect([ok, sel]).toBeDefined()
 })
+
+it("nested connect and createMany are typed", () => {
+  type Data = import("../src").NestedCreateInput<typeof schema, "user">
+  const ok: Data = {
+    name: "alice",
+    posts: {
+      createMany: { data: [{ title: "x" }] },
+      connect: [{ id: 1 }]
+    }
+  }
+  const one: Data = { name: "bob", profile: { connect: { id: 1 } } }
+  expect([ok, one]).toBeDefined()
+})

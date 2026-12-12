@@ -21,14 +21,42 @@ const FILTER_OPS = new Set([
 
 const RELATION_FILTERS = new Set(["some", "every", "none"])
 
-// Infers a Postgres array element type from the operand values, for the ::cast
-// that makes @> / && params a concrete array type (pg otherwise sees `record`).
-function arrayType(values: unknown): string {
-  const list = Array.isArray(values) ? values : [values]
-  const sample = list.find((v) => v !== null && v !== undefined)
-  if (typeof sample === "number") return "numeric[]"
-  if (typeof sample === "bigint") return "bigint[]"
-  return "text[]"
+// Derives the Postgres array cast from the zod column type (z.array(...)), so
+// @> / && params become a concrete array type (pg otherwise sees `record`).
+function arrayType(columnType: unknown): string {
+  // unwrap optional/nullable/default wrappers down to the array schema
+  let s: any = columnType
+  for (let i = 0; i < 8 && s; i++) {
+    const t = s._zod?.def?.type
+    if (t === "array") break
+    if (
+      t === "optional" ||
+      t === "nullable" ||
+      t === "default" ||
+      t === "effects" ||
+      t === "pipe" ||
+      t === "readonly"
+    ) {
+      s = typeof s.unwrap === "function" ? s.unwrap() : s._def?.innerType
+      continue
+    }
+    return "text[]"
+  }
+  const el = s?._zod?.def?.element
+  const defType = el?.def?.type
+  if (defType === "string" && el?.def?.format === "uuid") return "uuid[]"
+  switch (defType) {
+    case "number":
+      return "numeric[]"
+    case "bigint":
+      return "bigint[]"
+    case "boolean":
+      return "boolean[]"
+    case "date":
+      return "timestamptz[]"
+    default:
+      return "text[]"
+  }
 }
 
 function isFilterOps(value: unknown): value is Record<string, unknown> {
@@ -57,7 +85,13 @@ function isRelationFilter(
 // enforced by the typed `WhereArg` at the public boundary.
 type Eb = ExpressionBuilder<any, any>
 
-function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
+function applyOp(
+  eb: Eb,
+  column: string,
+  op: string,
+  value: unknown,
+  columnType?: unknown
+): any {
   switch (op) {
     case "equals":
       return eb(column, "=", value)
@@ -84,9 +118,9 @@ function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
     case "has":
       return sql`${sql.val(value)} = ANY(${eb.ref(column)})`
     case "hasEvery":
-      return eb(column, "@>", sql`${sql.val(value)}::${sql.raw(arrayType(value))}`)
+      return eb(column, "@>", sql`${sql.val(value)}::${sql.raw(arrayType(columnType))}`)
     case "hasSome":
-      return eb(column, "&&", sql`${sql.val(value)}::${sql.raw(arrayType(value))}`)
+      return eb(column, "&&", sql`${sql.val(value)}::${sql.raw(arrayType(columnType))}`)
     default:
       return eb(column, "=", value)
   }
@@ -169,11 +203,13 @@ function whereExpr(
         if (op === "not" && isFilterOps(val)) {
           parts.push(eb.not(whereExpr(eb, val, schema, table)))
         } else {
-          parts.push(applyOp(eb, key, op, val))
+          parts.push(applyOp(eb, key, op, val, schema?.[table ?? ""]?.columns?.[key]))
         }
       }
     } else {
-      parts.push(applyOp(eb, key, "equals", value))
+      parts.push(
+        applyOp(eb, key, "equals", value, schema?.[table ?? ""]?.columns?.[key])
+      )
     }
   }
   return eb.and(parts)

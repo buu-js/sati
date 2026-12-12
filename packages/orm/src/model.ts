@@ -90,9 +90,32 @@ async function insertNested(
   for (const relName of nested) {
     const rel = relations![relName]
     const arg = data[relName]
-    const children = (Array.isArray(arg.create) ? arg.create : [arg.create]) as any[]
-    for (const child of children) {
-      await insertNested(trx, schema, rel.table, child, { [rel.to]: row[rel.from] })
+    const fk = { [rel.to]: row[rel.from] }
+
+    if (arg.create !== undefined) {
+      const children = (Array.isArray(arg.create) ? arg.create : [arg.create]) as any[]
+      for (const child of children) {
+        await insertNested(trx, schema, rel.table, child, fk)
+      }
+    }
+
+    if (arg.createMany?.data !== undefined) {
+      const rows = (arg.createMany.data as any[]).map((c) => ({ ...c, ...fk }))
+      await trx
+        .insertInto(rel.table)
+        .values(rows as never)
+        .execute()
+    }
+
+    if (arg.connect !== undefined) {
+      const connects = (
+        Array.isArray(arg.connect) ? arg.connect : [arg.connect]
+      ) as any[]
+      for (const where of connects) {
+        let qb: any = trx.updateTable(rel.table).set(fk as never)
+        qb = applyWhere(qb, where as never, schema, rel.table)
+        await qb.execute()
+      }
     }
   }
   return row
