@@ -72,6 +72,19 @@ const user = await orm.user.findOne({ where: { id: 1 }, include: { posts: true }
 - `type: "one"` loads a single child or `null`.
 - Nested includes recurse to any depth.
 - Children are loaded with one batched `IN` query per relation level (no N+1), then merged in memory.
+- A relation accepts a `where` to filter its children, combinable with `select`/`include`, at any depth.
+
+```ts
+const rows = await orm.user.findMany({
+  where: { name: "alice" },
+  include: {
+    posts: {
+      where: { title: { contains: "a" } }, // filter this relation's children
+      include: { comments: { where: { body: "c1" } } }
+    }
+  }
+})
+```
 
 ## Writes
 
@@ -164,4 +177,4 @@ Scalar columns are required. Relation fields are optional so the same schema val
 - Relations load via one `IN` query per level, never N+1.
 - `limit` / `offset` are pushed to SQL.
 
-Not yet provided (out of scope for this cut): relation-level `where`, array operators (`has`/`hasEvery`/`hasSome`), and a way to read soft-deleted rows directly. Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.
+Not yet provided (out of scope for this cut): array operators (`has`/`hasEvery`/`hasSome`), and a way to read soft-deleted rows directly. Use the raw Kysely handle (`orm.db` / `tx.db`) for those today.

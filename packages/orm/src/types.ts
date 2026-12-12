@@ -130,7 +130,11 @@ export type RelationArg<S extends OrmSchema, T extends TableName<S>> =
   | true
   | { select: SelectArg<S, T> }
   | { include: IncludeArg<S, T> }
+  | { where: WhereArg<S, T> }
   | { select: SelectArg<S, T>; include: IncludeArg<S, T> }
+  | { select: SelectArg<S, T>; where: WhereArg<S, T> }
+  | { include: IncludeArg<S, T>; where: WhereArg<S, T> }
+  | { select: SelectArg<S, T>; include: IncludeArg<S, T>; where: WhereArg<S, T> }
 
 export type SelectArg<S extends OrmSchema, T extends TableName<S>> = {
   [K in ColumnKey<S, T>]?: true
@@ -168,13 +172,12 @@ export type ChildResult<
   Arg
 > = Arg extends true
   ? Row<S, T>
-  : Arg extends { select: infer CS; include: infer CI }
-    ? RowResult<S, T, CS, CI>
-    : Arg extends { select: infer CS }
-      ? RowResult<S, T, CS, undefined>
-      : Arg extends { include: infer CI }
-        ? RowResult<S, T, undefined, CI>
-        : Row<S, T>
+  : RowResult<
+      S,
+      T,
+      Arg extends { select: infer CS } ? CS : undefined,
+      Arg extends { include: infer CI } ? CI : undefined
+    >
 
 export type RelResult<
   S extends OrmSchema,

@@ -7,7 +7,9 @@ import type { OrmSchema } from "./types"
 type RowRecord = Record<string, unknown>
 type AnySelect = Record<string, unknown>
 type AnyInclude = Record<string, unknown>
-type AnyRelationArg = true | { select?: AnySelect; include?: AnyInclude }
+type AnyRelationArg =
+  | true
+  | { select?: AnySelect; include?: AnyInclude; where?: unknown }
 
 export interface LoadOptions {
   select?: AnySelect
@@ -118,6 +120,7 @@ async function attachRelations(
     ) as AnyRelationArg | undefined
     const childSel = arg === true || arg === undefined ? undefined : arg.select
     const childInc = arg === true || arg === undefined ? undefined : arg.include
+    const childWhere = arg === true || arg === undefined ? undefined : arg.where
 
     const keys = [
       ...new Set(
@@ -135,6 +138,7 @@ async function attachRelations(
     let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(rel.table)
     qb = cols ? qb.select(cols) : qb.selectAll()
     qb = qb.where(rel.to, "in", keys)
+    if (childWhere) qb = applyWhere(qb, childWhere as never)
     if (softDelete) qb = qb.where(softDelete, "is", null)
     const children: RowRecord[] = await qb.execute()
 

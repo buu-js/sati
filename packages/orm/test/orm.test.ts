@@ -352,3 +352,40 @@ describe("soft delete", () => {
     expect(rows[0].posts.some((p) => p.id === p2.id)).toBe(false)
   })
 })
+
+describe("relation-level where", () => {
+  it("filters a many relation by where", async () => {
+    const rows = await orm.user.findMany({
+      where: { name: "alice" },
+      include: { posts: { where: { title: "a1" } } }
+    })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].posts).toHaveLength(1)
+    expect(rows[0].posts[0].title).toBe("a1")
+  })
+
+  it("filters nested relation children", async () => {
+    const rows = await orm.user.findMany({
+      include: { posts: { include: { comments: { where: { body: "c1" } } } } }
+    })
+    const alice = rows.find((u) => u.name === "alice")!
+    const a1 = alice.posts.find((p) => p.title === "a1")!
+    expect(a1.comments.map((c) => c.body)).toEqual(["c1"])
+  })
+
+  it("relation where works with select on the child", async () => {
+    const rows = await orm.user.findMany({
+      where: { name: "alice" },
+      include: { posts: { where: { title: "a1" }, select: { title: true } } }
+    })
+    expect(rows[0].posts).toEqual([{ title: "a1" }])
+  })
+
+  it("findOne supports relation where", async () => {
+    const row = await orm.user.findOne({
+      where: { name: "alice" },
+      include: { posts: { where: { title: "a1" } } }
+    })
+    expect(row?.posts.map((p) => p.title)).toEqual(["a1"])
+  })
+})

@@ -8,7 +8,8 @@ import {
   type FindManyResult,
   type FindOneResult,
   type InferDatabase,
-  type UpdateInput
+  type UpdateInput,
+  type WhereArg
 } from "../src"
 
 const schema = defineSchema({
@@ -185,4 +186,45 @@ it("rejects creating with a default column or updating with an unknown column", 
   const badUpdate: UpdateInput<typeof schema, "user"> = { nope: "x" }
 
   expect([badCreate, badUpdate]).toHaveLength(2)
+})
+
+it("relation-level where is typed and does not change the result shape", () => {
+  type R = FindManyResult<
+    typeof schema,
+    "user",
+    { include: { posts: { where: { title: "x" } } } }
+  >
+  type Row = {
+    id: number
+    name: string
+    posts: Array<{ id: number; userId: number; title: string }>
+  }
+  check<Both<R, Array<Row>>>()
+
+  // where accepts operators on relation columns
+  const ok: FindManyArgs<typeof schema, "user"> = {
+    include: { posts: { where: { title: { contains: "a" } } } }
+  }
+  expect(ok).toBeDefined()
+})
+
+it("relation where narrows child select while filtering", () => {
+  type R = FindManyResult<
+    typeof schema,
+    "user",
+    { include: { posts: { where: { id: 1 }; select: { title: true } } } }
+  >
+  type Row = {
+    id: number
+    name: string
+    posts: Array<{ title: string }>
+  }
+  check<Both<R, Array<Row>>>()
+  expect(true).toBe(true)
+})
+
+it("rejects an unknown column in relation where", () => {
+  // @ts-expect-error unknown column in relation where
+  const badWhere: WhereArg<typeof schema, "post"> = { nope: 1 }
+  expect(badWhere).toBeDefined()
 })
