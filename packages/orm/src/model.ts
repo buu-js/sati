@@ -45,17 +45,14 @@ function isAtomicOps(value: unknown): value is Record<string, unknown> {
   )
 }
 
-// Inlined numeric literals (not bound params): pg-mem mishandles bound params
-// inside arithmetic. Values are numbers, so inlining is injection-safe.
+// Atomic arithmetic via bound params (injection-safe for any value type).
 function atomicExpr(column: string, ops: Record<string, unknown>): any {
-  const quoted = `"${column.replaceAll('"', '""')}"`
-  const n = (v: unknown) => Number(v)
-  let expr = quoted
-  if (ops.increment !== undefined) expr += ` + ${n(ops.increment)}`
-  if (ops.decrement !== undefined) expr += ` - ${n(ops.decrement)}`
-  if (ops.multiply !== undefined) expr += ` * ${n(ops.multiply)}`
-  if (ops.divide !== undefined) expr += ` / ${n(ops.divide)}`
-  return sql.raw(expr)
+  let expr: any = sql.ref(column)
+  if (ops.increment !== undefined) expr = sql`${expr} + ${ops.increment}`
+  if (ops.decrement !== undefined) expr = sql`${expr} - ${ops.decrement}`
+  if (ops.multiply !== undefined) expr = sql`${expr} * ${ops.multiply}`
+  if (ops.divide !== undefined) expr = sql`${expr} / ${ops.divide}`
+  return expr
 }
 
 // Translates update data with atomic operators into a Kysely set object.
@@ -65,6 +62,40 @@ function buildUpdateSet(data: Record<string, unknown>): any {
     set[column] = isAtomicOps(value) ? atomicExpr(column, value) : value
   }
   return set
+}
+
+// Inserts one row and recurses into nested relation children. `parentKey` is
+// filled onto each child's `to` column before insertion.
+async function insertNested(
+  trx: Kysely<any>,
+  schema: OrmSchema,
+  table: string,
+  data: Record<string, any>,
+  parentKey?: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const relations = schema[table]?.relations
+  const nested = relationNames(data, relations)
+  const scalars: Record<string, unknown> = { ...parentKey }
+  for (const [k, v] of Object.entries(data)) {
+    if (!nested.has(k)) scalars[k] = v
+  }
+
+  const inserted = await trx
+    .insertInto(table)
+    .values(scalars as never)
+    .returningAll()
+    .execute()
+  const row = inserted[0]
+
+  for (const relName of nested) {
+    const rel = relations![relName]
+    const arg = data[relName]
+    const children = (Array.isArray(arg.create) ? arg.create : [arg.create]) as any[]
+    for (const child of children) {
+      await insertNested(trx, schema, rel.table, child, { [rel.to]: row[rel.from] })
+    }
+  }
+  return row
 }
 
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
@@ -125,44 +156,18 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       )) as GroupByResult<S, T, never> as never
     },
     create: async ({ data }: CreateArgs<S, T>) => {
-      const relations = schema[table]?.relations
-      const nested = relationNames(data, relations)
-      const scalars: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-        if (!nested.has(k)) scalars[k] = v
-      }
-
+      const nested = relationNames(data, schema[table]?.relations)
       if (nested.size === 0) {
         const rows = await db
           .insertInto(table)
-          .values(scalars as never)
+          .values(data as never)
           .returningAll()
           .execute()
         return rows[0] as never
       }
 
       return (await db.transaction().execute(async (trx) => {
-        const parentRows = await trx
-          .insertInto(table)
-          .values(scalars as never)
-          .returningAll()
-          .execute()
-        const parent = parentRows[0]
-        for (const relName of nested) {
-          const rel = relations![relName]
-          const arg = (data as Record<string, any>)[relName]
-          const children = (
-            Array.isArray(arg.create) ? arg.create : [arg.create]
-          ) as any[]
-          for (const child of children) {
-            await trx
-              .insertInto(rel.table)
-              .values({ ...child, [rel.to]: parent[rel.from] })
-              .returningAll()
-              .execute()
-          }
-        }
-        return parent
+        return insertNested(trx, schema, table, data as Record<string, any>)
       })) as never
     },
     createMany: async ({ data }: CreateManyArgs<S, T>) => {

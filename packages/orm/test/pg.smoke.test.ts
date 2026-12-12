@@ -1,0 +1,186 @@
+import { Kysely, PostgresDialect, sql } from "kysely"
+import pg from "pg"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { z } from "zod"
+import { createOrm, defineSchema } from "../src"
+
+// Real Postgres smoke test. Set SMOKE_PG_URL to run; otherwise the suite skips.
+const url = process.env.SMOKE_PG_URL
+
+let pool: pg.Pool | undefined
+let db: Kysely<any>
+
+const schema = defineSchema({
+  user: {
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+  },
+  post: {
+    columns: {
+      id: z.number().int(),
+      user_id: z.number().int(),
+      title: z.string(),
+      tags: z.array(z.string())
+    },
+    defaults: ["id"],
+    relations: {
+      comments: { table: "comment", type: "many", from: "id", to: "post_id" }
+    }
+  },
+  comment: {
+    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+    defaults: ["id"]
+  }
+})
+
+describe.skipIf(!url)("postgres smoke", () => {
+  beforeAll(async () => {
+    pool = new pg.Pool({ connectionString: url })
+    await pool.query("SELECT 1")
+    db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
+
+    await db.schema.dropTable("comment").ifExists().execute()
+    await db.schema.dropTable("post").ifExists().execute()
+    await db.schema.dropTable("user").ifExists().execute()
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .addColumn("tags", sql`text[]`)
+      .execute()
+    await db.schema
+      .createTable("comment")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("post_id", "integer")
+      .addColumn("body", "text")
+      .execute()
+
+    await db
+      .insertInto("user")
+      .values([{ name: "alice" }, { name: "bob" }, { name: "carol" }])
+      .execute()
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: 1, title: "a1", tags: ["red", "blue"] },
+        { user_id: 1, title: "a2", tags: ["blue"] },
+        { user_id: 2, title: "b1", tags: ["green"] },
+        { user_id: 3, title: "c1", tags: ["red"] }
+      ])
+      .execute()
+    await db
+      .insertInto("comment")
+      .values([
+        { post_id: 1, body: "c1" },
+        { post_id: 1, body: "c2" },
+        { post_id: 2, body: "c3" }
+      ])
+      .execute()
+  })
+
+  afterAll(async () => {
+    await pool?.end()
+  })
+
+  it("relation filter: some", async () => {
+    const orm = createOrm(db, schema)
+    const rows = await orm.user.findMany({
+      where: { posts: { some: { title: "a1" } } },
+      orderBy: { id: "asc" }
+    })
+    expect(rows.map((u) => u.name)).toEqual(["alice"])
+  })
+
+  it("relation filter: none", async () => {
+    const orm = createOrm(db, schema)
+    const rows = await orm.user.findMany({
+      where: { posts: { none: { tags: { has: "green" } } } },
+      orderBy: { id: "asc" }
+    })
+    expect(rows.map((u) => u.name)).toEqual(["alice", "carol"])
+  })
+
+  it("relation filter: every", async () => {
+    const orm = createOrm(db, schema)
+    const rows = await orm.user.findMany({
+      where: { posts: { every: { title: { startsWith: "a" } } } },
+      orderBy: { id: "asc" }
+    })
+    expect(rows.map((u) => u.name)).toEqual(["alice"])
+  })
+
+  it("array operators", async () => {
+    const orm = createOrm(db, schema)
+    const hasRed = await orm.post.findMany({
+      where: { tags: { has: "red" } },
+      orderBy: { id: "asc" }
+    })
+    expect(hasRed.map((p) => p.title)).toEqual(["a1", "c1"])
+
+    const hasSome = await orm.post.findMany({
+      where: { tags: { hasSome: ["red", "green"] } },
+      orderBy: { id: "asc" }
+    })
+    expect(hasSome.map((p) => p.title)).toEqual(["a1", "b1", "c1"])
+
+    const hasEvery = await orm.post.findMany({
+      where: { tags: { hasEvery: ["red", "blue"] } },
+      orderBy: { id: "asc" }
+    })
+    expect(hasEvery.map((p) => p.title)).toEqual(["a1"])
+  })
+
+  it("atomic updates via bound params", async () => {
+    const orm = createOrm(db, schema)
+    await db
+      .insertInto("post")
+      .values({ user_id: 1, title: "count", tags: [] })
+      .execute()
+    const [inc] = await orm.post.update({
+      where: { title: "count" },
+      data: { user_id: { increment: 10 } }
+    })
+    expect(inc.user_id).toBe(11)
+    const [dec] = await orm.post.update({
+      where: { title: "count" },
+      data: { user_id: { decrement: 3 } }
+    })
+    expect(dec.user_id).toBe(8)
+  })
+
+  it("multi-field cursor with tie-breaking", async () => {
+    // posts by user then title desc; cursor { user_id: 1, title: "a2" }
+    // should yield rows strictly after (1, "a2") in the sort order
+    const orm = createOrm(db, schema)
+    const rows = await orm.post.findMany({
+      where: { title: { not: "count" } },
+      orderBy: [{ user_id: "asc" }, { title: "desc" }],
+      cursor: { user_id: 1, title: "a2" },
+      limit: 10
+    })
+    const keys = rows.map((p) => `${p.user_id}:${p.title}`)
+    expect(keys).toEqual(["1:a1", "2:b1", "3:c1"])
+  })
+
+  it("deep nested include and select", async () => {
+    const orm = createOrm(db, schema)
+    const rows = await orm.user.findMany({
+      where: { id: 1 },
+      include: { posts: { include: { comments: true } } }
+    })
+    expect(rows[0].posts.find((p) => p.title === "a1")?.comments).toHaveLength(2)
+
+    const sel = await orm.user.findMany({
+      where: { id: 1 },
+      select: { name: true, posts: { select: { title: true, comments: true } } }
+    })
+    expect(sel[0].posts.find((p) => p.title === "a1")?.comments).toHaveLength(2)
+  })
+})

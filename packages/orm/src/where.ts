@@ -1,3 +1,4 @@
+import { sql } from "kysely"
 import type { ExpressionBuilder } from "kysely"
 import type { OrmSchema, WhereArg } from "./types"
 
@@ -19,6 +20,16 @@ const FILTER_OPS = new Set([
 ])
 
 const RELATION_FILTERS = new Set(["some", "every", "none"])
+
+// Infers a Postgres array element type from the operand values, for the ::cast
+// that makes @> / && params a concrete array type (pg otherwise sees `record`).
+function arrayType(values: unknown): string {
+  const list = Array.isArray(values) ? values : [values]
+  const sample = list.find((v) => v !== null && v !== undefined)
+  if (typeof sample === "number") return "numeric[]"
+  if (typeof sample === "bigint") return "bigint[]"
+  return "text[]"
+}
 
 function isFilterOps(value: unknown): value is Record<string, unknown> {
   return (
@@ -50,6 +61,8 @@ function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
   switch (op) {
     case "equals":
       return eb(column, "=", value)
+    case "not":
+      return eb(column, "!=", value)
     case "in":
       return eb(column, "in", value)
     case "notIn":
@@ -69,11 +82,11 @@ function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
     case "endsWith":
       return eb(column, "like", `%${value}`)
     case "has":
-      return eb(column, "@>", [value])
+      return sql`${sql.val(value)} = ANY(${eb.ref(column)})`
     case "hasEvery":
-      return eb(column, "@>", value)
+      return eb(column, "@>", sql`${sql.val(value)}::${sql.raw(arrayType(value))}`)
     case "hasSome":
-      return eb(column, "&&", value)
+      return eb(column, "&&", sql`${sql.val(value)}::${sql.raw(arrayType(value))}`)
     default:
       return eb(column, "=", value)
   }

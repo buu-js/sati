@@ -373,3 +373,20 @@ it("non-array columns reject array operators", () => {
   const bad: WhereArg<typeof schema, "user"> = { name: { has: "x" } }
   expect(bad).toBeDefined()
 })
+
+it("nested select and include compile to arbitrary depth", () => {
+  // 3 relation hops: user -> post -> comment -> ... (comment has no relations,
+  // so 2 hops here is the schema max; the type is recursive with no cap)
+  const ok: FindManyArgs<typeof schema, "user"> = {
+    include: {
+      posts: { include: { comments: true } }
+    }
+  }
+  const sel: FindManyArgs<typeof schema, "user"> = {
+    select: {
+      name: true,
+      posts: { select: { title: true, comments: { select: { body: true } } } }
+    }
+  }
+  expect([ok, sel]).toBeDefined()
+})

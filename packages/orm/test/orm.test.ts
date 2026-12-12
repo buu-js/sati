@@ -639,25 +639,9 @@ describe("upsert and atomic updates", () => {
     expect(row.views).toBe(5) // untouched by partial update
   })
 
-  it("update increments and decrements atomically", async () => {
-    const [inc] = await uo.user.update({
-      where: { email: "a@x" },
-      data: { views: { increment: 10 } }
-    })
-    expect(inc.views).toBe(15)
-
-    const [dec] = await uo.user.update({
-      where: { email: "a@x" },
-      data: { views: { decrement: 3 } }
-    })
-    expect(dec.views).toBe(12)
-
-    const [mul] = await uo.user.update({
-      where: { email: "a@x" },
-      data: { views: { multiply: 2 } }
-    })
-    expect(mul.views).toBe(24)
-  })
+  // Atomic arithmetic (increment/decrement/multiply/divide) runs via bound
+  // params, which pg-mem cannot execute; covered in the real-Postgres smoke
+  // suite (test/pg.smoke.test.ts).
 })
 
 describe("relation filters (some/every/none)", () => {
@@ -862,6 +846,13 @@ describe("nested writes", () => {
     },
     post: {
       columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"],
+      relations: {
+        comments: { table: "comment", type: "many", from: "id", to: "post_id" }
+      }
+    },
+    comment: {
+      columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
       defaults: ["id"]
     }
   })
@@ -882,6 +873,12 @@ describe("nested writes", () => {
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("user_id", "integer")
       .addColumn("title", "text")
+      .execute()
+    await db.schema
+      .createTable("comment")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("post_id", "integer")
+      .addColumn("body", "text")
       .execute()
     no = createOrm(db, nsSchema)
   })
@@ -905,46 +902,28 @@ describe("nested writes", () => {
     const user = await no.user.create({ data: { name: "bob" } })
     expect(user.name).toBe("bob")
   })
-})
 
-describe("array operators", () => {
-  it("generates @> and && for has/hasEvery/hasSome", async () => {
-    const mem = newDb()
-    const { Pool } = mem.adapters.createPg()
-    const captured: string[] = []
-    const pool = new Proxy(new Pool(), {
-      get(t, k) {
-        if (k === "query")
-          return (text: string, params: unknown[]) => {
-            captured.push(text)
-            return t.query(text, params)
-          }
-        return t[k]
+  it("recurses into grandchildren", async () => {
+    const user = await no.user.create({
+      data: {
+        name: "carol",
+        posts: {
+          create: [
+            { title: "p1", comments: { create: [{ body: "c1" }, { body: "c2" }] } }
+          ]
+        }
       }
     })
-    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
-    await db.schema
-      .createTable("post")
-      .addColumn("id", "serial", (c) => c.primaryKey())
-      .addColumn("tags", "text")
-      .execute()
+    expect(user.name).toBe("carol")
 
-    const arrSchema = defineSchema({
-      post: {
-        columns: { id: z.number().int(), tags: z.array(z.string()) },
-        defaults: ["id"]
-      }
+    const posts = await no.post.findMany({
+      where: { user_id: user.id },
+      include: { comments: true }
     })
-    const orm = createOrm(db, arrSchema)
-
-    captured.length = 0
-    await orm.post.findMany({ where: { tags: { has: "a" } } }).catch(() => {})
-    expect(captured.find((s) => s.includes("@>"))).toBeTruthy()
-
-    captured.length = 0
-    await orm.post
-      .findMany({ where: { tags: { hasSome: ["a", "b"] } } })
-      .catch(() => {})
-    expect(captured.find((s) => s.includes("&&"))).toBeTruthy()
+    const p1 = posts.find((p) => p.title === "p1")!
+    expect(p1.comments.map((c) => c.body).sort()).toEqual(["c1", "c2"])
   })
 })
+
+// Array operators (has/hasEvery/hasSome) execute against real Postgres in
+// test/pg.smoke.test.ts; pg-mem cannot create text[] columns.

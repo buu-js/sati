@@ -133,17 +133,18 @@ export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
   DefaultsOf<S, T>
 >
 
-// a child in a nested create omits its foreign key; the ORM fills it from the parent
+// a child in a nested create omits its foreign key; the ORM fills it from the
+// parent. Recursive: a child may itself nest children to any depth.
 type NestedChild<
   S extends OrmSchema,
   T extends TableName<S>,
   R extends RelationKey<S, T>
 > = Omit<
-  CreateInput<S, ChildOf<S, T, R>>,
+  NestedCreateInput<S, ChildOf<S, T, R>>,
   RelationsOf<S, T>[R] extends { to: infer To } ? Extract<To, string> : never
 >
 
-/** Nested relation writes: `create` children in the same operation. */
+/** Nested relation writes: `create` children in the same operation, any depth. */
 export type NestedCreateInput<
   S extends OrmSchema,
   T extends TableName<S>

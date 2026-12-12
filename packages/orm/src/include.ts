@@ -195,23 +195,39 @@ function distinctAsSelect(distinct: unknown): AnySelect | undefined {
   return Object.fromEntries(cols.map((c) => [c, true]))
 }
 
-function applyCursor(qb: any, cursor: unknown, orderBy: unknown): any {
-  if (!cursor || typeof cursor !== "object") return qb
-  const entries = Object.entries(cursor as Record<string, unknown>)
-  if (entries.length === 0) return qb
-  // shortcut: single-field keyset cursor; multi-field tie-breaking not handled.
-  const [field, value] = entries[0]
+function orderDirection(orderBy: unknown, field: string): "asc" | "desc" {
   const orders = (Array.isArray(orderBy) ? orderBy : [orderBy]) as Array<
     Record<string, "asc" | "desc"> | undefined
   >
-  let direction: "asc" | "desc" = "asc"
   for (const o of orders) {
-    if (o && o[field] !== undefined) {
-      direction = o[field]
-      break
-    }
+    if (o && o[field] !== undefined) return o[field]
   }
-  return qb.where(field, direction === "desc" ? "<" : ">", value)
+  return "asc"
+}
+
+// Keyset cursor: cursor fields are ordered by `orderBy`, producing
+// (c1 > v1) OR (c1 = v1 AND c2 > v2) OR ... for asc, flipping > to < for desc.
+function applyCursor(qb: any, cursor: unknown, orderBy: unknown): any {
+  if (!cursor || typeof cursor !== "object") return qb
+  const fields = Object.keys(cursor as Record<string, unknown>)
+  if (fields.length === 0) return qb
+
+  const dirs = fields.map((f) => orderDirection(orderBy, f))
+
+  return qb.where((eb: any) => {
+    const ors: any[] = []
+    for (let i = 0; i < fields.length; i++) {
+      const ands: any[] = []
+      for (let j = 0; j < i; j++) {
+        ands.push(eb(fields[j], "=", (cursor as any)[fields[j]]))
+      }
+      ands.push(
+        eb(fields[i], dirs[i] === "desc" ? "<" : ">", (cursor as any)[fields[i]])
+      )
+      ors.push(eb.and(ands))
+    }
+    return eb.or(ors)
+  })
 }
 
 export async function loadRows(
