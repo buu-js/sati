@@ -70,6 +70,10 @@ beforeAll(async () => {
     ])
     .execute()
   await db
+    .insertInto("profile")
+    .values([{ user_id: 1, email: "alice@x.com" }])
+    .execute()
+  await db
     .insertInto("comment")
     .values([
       { post_id: 1, body: "c1" },
