@@ -86,7 +86,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     count: async (args?: CountArgs<S, T>) => {
       let qb: any = db.selectFrom(table)
       qb = qb.select(db.fn.countAll().as("count"))
-      qb = applyWhere(qb, (args?.where ?? {}) as never)
+      qb = applyWhere(qb, (args?.where ?? {}) as never, schema, table)
       qb = filterActive(qb)
       const rows = await qb.execute()
       return Number(rows[0]?.count ?? 0)
@@ -96,7 +96,8 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         db,
         table,
         args as never,
-        applyWhere as never,
+        (qb: any, where: unknown) =>
+          applyWhere(qb, where as never, schema, table) as never,
         filterActive as never
       )) as AggregateResult<S, T, never> as never
     },
@@ -105,7 +106,8 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         db,
         table,
         args as never,
-        applyWhere as never,
+        (qb: any, where: unknown) =>
+          applyWhere(qb, where as never, schema, table) as never,
         filterActive as never,
         applyOrderBy as never
       )) as GroupByResult<S, T, never> as never
@@ -127,7 +129,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     },
     update: async ({ where, data }: UpdateArgs<S, T>) => {
       let qb: any = db.updateTable(table).set(buildUpdateSet(data as never))
-      qb = applyWhere(qb, where as never)
+      qb = applyWhere(qb, where as never, schema, table)
       qb = filterActive(qb)
       return (await qb.returningAll().execute()) as never
     },
@@ -151,7 +153,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         )
       }
       let qb: any = db.updateTable(table).set({ [softDelete]: new Date() } as never)
-      qb = applyWhere(qb, where as never)
+      qb = applyWhere(qb, where as never, schema, table)
       qb = qb.where(softDelete, "is", null)
       return (await qb.returningAll().execute()) as never
     },
@@ -162,13 +164,13 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         )
       }
       let qb: any = db.updateTable(table).set({ [softDelete]: null } as never)
-      qb = applyWhere(qb, where as never)
+      qb = applyWhere(qb, where as never, schema, table)
       qb = qb.where(softDelete, "is not", null)
       return (await qb.returningAll().execute()) as never
     },
     destroy: async ({ where }: DeleteArgs<S, T>) => {
       let qb: any = db.deleteFrom(table)
-      qb = applyWhere(qb, where as never)
+      qb = applyWhere(qb, where as never, schema, table)
       return (await qb.returningAll().execute()) as never
     }
   } as Model<S, T>

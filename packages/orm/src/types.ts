@@ -72,8 +72,20 @@ export type FilterOps<V> = {
   ? { contains?: string; startsWith?: string; endsWith?: string }
   : {})
 
+export type RelationFilter<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  R extends RelationKey<S, T>
+> = {
+  some?: WhereArg<S, ChildOf<S, T, R>>
+  every?: WhereArg<S, ChildOf<S, T, R>>
+  none?: WhereArg<S, ChildOf<S, T, R>>
+}
+
 export type WhereArg<S extends OrmSchema, T extends TableName<S>> = {
   [K in ColumnKey<S, T>]?: Row<S, T>[K] | FilterOps<Row<S, T>[K]>
+} & {
+  [R in RelationKey<S, T>]?: RelationFilter<S, T, R>
 } & {
   AND?: WhereArg<S, T>[] | WhereArg<S, T>
   OR?: WhereArg<S, T>[] | WhereArg<S, T>

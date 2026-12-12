@@ -310,3 +310,24 @@ it("rejects a non-atomic object and unknown atomic key", () => {
   const badOp: UpdateInput<typeof schema, "user"> = { id: { bogus: 1 } }
   expect(badOp).toBeDefined()
 })
+
+it("relation filters are typed", () => {
+  const ok: FindManyArgs<typeof schema, "user"> = {
+    where: {
+      posts: {
+        some: { title: "a1" },
+        every: { title: { startsWith: "a" } },
+        none: { id: 999 }
+      }
+    }
+  }
+  expect(ok).toBeDefined()
+})
+
+it("rejects an unknown column inside a relation filter", () => {
+  // @ts-expect-error unknown column in relation filter
+  const bad: FindManyArgs<typeof schema, "user"> = {
+    where: { posts: { some: { nope: 1 } } }
+  }
+  expect(bad).toBeDefined()
+})

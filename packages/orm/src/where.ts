@@ -1,5 +1,5 @@
 import type { ExpressionBuilder } from "kysely"
-import type { WhereArg } from "./types"
+import type { OrmSchema, WhereArg } from "./types"
 
 const FILTER_OPS = new Set([
   "equals",
@@ -15,6 +15,8 @@ const FILTER_OPS = new Set([
   "endsWith"
 ])
 
+const RELATION_FILTERS = new Set(["some", "every", "none"])
+
 function isFilterOps(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
@@ -23,6 +25,18 @@ function isFilterOps(value: unknown): value is Record<string, unknown> {
     Object.keys(value).length > 0 &&
     Object.keys(value).every((k) => FILTER_OPS.has(k))
   )
+}
+
+function isRelationFilter(
+  schema: OrmSchema | undefined,
+  table: string,
+  key: string,
+  value: unknown
+): value is Record<string, unknown> {
+  if (!schema || !value || typeof value !== "object" || Array.isArray(value))
+    return false
+  if (schema[table]?.relations?.[key] === undefined) return false
+  return Object.keys(value).every((k) => RELATION_FILTERS.has(k))
 }
 
 // shortcut: internal runtime is loosely typed (`any`); column/operator validity is
@@ -56,21 +70,82 @@ function applyOp(eb: Eb, column: string, op: string, value: unknown): any {
   }
 }
 
-function whereExpr(eb: Eb, where: Record<string, unknown>): any {
+// EXISTS subquery that correlates a child row to the current parent row and
+// applies a child where clause. `negateChild` inverts the child condition (for `every`).
+function existsForRelation(
+  eb: Eb,
+  schema: OrmSchema,
+  table: string,
+  relationName: string,
+  childWhere: Record<string, unknown>,
+  negateChild: boolean
+): any {
+  const rel = schema[table].relations![relationName]
+  const child = rel.table
+  return eb.exists(
+    eb
+      .selectFrom(child)
+      .select("id")
+      .whereRef(`${child}.${rel.to}`, "=", `${table}.${rel.from}`)
+      .where((ceb: Eb) => {
+        const cond = whereExpr(ceb, childWhere, schema, child)
+        return negateChild ? ceb.not(cond) : cond
+      })
+  )
+}
+
+function relationFilterExpr(
+  eb: Eb,
+  schema: OrmSchema,
+  table: string,
+  relationName: string,
+  filter: Record<string, unknown>
+): any {
+  const parts: any[] = []
+  if (filter.some) {
+    parts.push(
+      existsForRelation(eb, schema, table, relationName, filter.some as never, false)
+    )
+  }
+  if (filter.every) {
+    parts.push(
+      eb.not(
+        existsForRelation(eb, schema, table, relationName, filter.every as never, true)
+      )
+    )
+  }
+  if (filter.none) {
+    parts.push(
+      eb.not(
+        existsForRelation(eb, schema, table, relationName, filter.none as never, false)
+      )
+    )
+  }
+  return eb.and(parts)
+}
+
+function whereExpr(
+  eb: Eb,
+  where: Record<string, unknown>,
+  schema?: OrmSchema,
+  table?: string
+): any {
   const parts: any[] = []
   for (const [key, value] of Object.entries(where)) {
     if (key === "AND") {
       const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
-      parts.push(eb.and(list.map((w) => whereExpr(eb, w))))
+      parts.push(eb.and(list.map((w) => whereExpr(eb, w, schema, table))))
     } else if (key === "OR") {
       const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
-      parts.push(eb.or(list.map((w) => whereExpr(eb, w))))
+      parts.push(eb.or(list.map((w) => whereExpr(eb, w, schema, table))))
     } else if (key === "NOT") {
-      parts.push(eb.not(whereExpr(eb, value as Record<string, unknown>)))
+      parts.push(eb.not(whereExpr(eb, value as Record<string, unknown>, schema, table)))
+    } else if (isRelationFilter(schema, table ?? "", key, value)) {
+      parts.push(relationFilterExpr(eb, schema!, table!, key, value))
     } else if (isFilterOps(value)) {
       for (const [op, val] of Object.entries(value)) {
         if (op === "not" && isFilterOps(val)) {
-          parts.push(eb.not(whereExpr(eb, val)))
+          parts.push(eb.not(whereExpr(eb, val, schema, table)))
         } else {
           parts.push(applyOp(eb, key, op, val))
         }
@@ -82,7 +157,14 @@ function whereExpr(eb: Eb, where: Record<string, unknown>): any {
   return eb.and(parts)
 }
 
-export function applyWhere(qb: any, where?: WhereArg<never, never>): any {
+export function applyWhere(
+  qb: any,
+  where?: WhereArg<never, never>,
+  schema?: OrmSchema,
+  table?: string
+): any {
   if (!where || Object.keys(where).length === 0) return qb
-  return qb.where((eb: Eb) => whereExpr(eb, where as Record<string, unknown>))
+  return qb.where((eb: Eb) =>
+    whereExpr(eb, where as Record<string, unknown>, schema, table)
+  )
 }

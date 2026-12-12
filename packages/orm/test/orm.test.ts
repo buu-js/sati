@@ -659,3 +659,84 @@ describe("upsert and atomic updates", () => {
     expect(mul.views).toBe(24)
   })
 })
+
+describe("relation filters (some/every/none)", () => {
+  const relSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"],
+      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+    },
+    post: {
+      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  it("generates an EXISTS subquery for some and a NOT EXISTS for none/every", async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const captured: string[] = []
+    const pool = new Proxy(new Pool(), {
+      get(t, k) {
+        if (k === "query")
+          return (text: string, params: unknown[]) => {
+            captured.push(text)
+            return t.query(text, params)
+          }
+        return t[k]
+      }
+    })
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .execute()
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("title", "text")
+      .execute()
+    await db
+      .insertInto("user")
+      .values([{ name: "alice" }, { name: "bob" }])
+      .execute()
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: 1, title: "a1" },
+        { user_id: 1, title: "a2" },
+        { user_id: 2, title: "b1" }
+      ])
+      .execute()
+
+    const orm = createOrm(db, relSchema)
+
+    // capture only the findMany query (skip DDL/seed)
+    captured.length = 0
+    await orm.user
+      .findMany({ where: { posts: { some: { title: "a1" } } } })
+      .catch(() => {})
+    const someSql = captured.find((s) => s.includes("exists")) ?? ""
+    expect(someSql).toContain("exists")
+    expect(someSql).toContain('"post"."user_id" = "user"."id"')
+    expect(someSql).toContain('"title" = $1')
+
+    captured.length = 0
+    await orm.user
+      .findMany({ where: { posts: { none: { title: "a1" } } } })
+      .catch(() => {})
+    const noneSql = captured.find((s) => s.includes("exists")) ?? ""
+    expect(noneSql).toContain("not exists")
+
+    captured.length = 0
+    await orm.user
+      .findMany({ where: { posts: { every: { title: { startsWith: "a" } } } } })
+      .catch(() => {})
+    const everySql = captured.find((s) => s.includes("exists")) ?? ""
+    expect(everySql).toContain("not exists")
+    expect(everySql).toContain('not "title" like')
+  })
+})

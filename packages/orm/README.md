@@ -57,6 +57,11 @@ const users = await orm.user.findMany({
   limit: 10
 })
 
+// filter parents by whether their relation matches: some / every / none
+const withPosts = await orm.user.findMany({
+  where: { posts: { some: { title: "a1" } } }
+})
+
 // select narrows columns, include eager-loads relations
 const rows = await orm.user.findMany({
   select: { name: true },

@@ -156,7 +156,7 @@ async function attachRelations(
     let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(rel.table)
     qb = cols ? qb.select(cols) : qb.selectAll()
     qb = qb.where(rel.to, "in", keys)
-    if (childWhere) qb = applyWhere(qb, childWhere as never)
+    if (childWhere) qb = applyWhere(qb, childWhere as never, schema, rel.table)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
     if (softDelete) qb = qb.where(softDelete, "is", null)
     const children: RowRecord[] = await qb.execute()
@@ -196,7 +196,7 @@ export async function loadRows(
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
   qb = cols ? qb.select(cols) : qb.selectAll()
-  qb = applyWhere(qb, where as never)
+  qb = applyWhere(qb, where as never, schema, table)
   if (softDelete) qb = qb.where(softDelete, "is", null)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (limit !== undefined) qb = qb.limit(limit)
