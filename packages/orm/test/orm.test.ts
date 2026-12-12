@@ -495,3 +495,85 @@ describe("orderBy and count", () => {
     expect(await so.user.count({ where: { name: { contains: "o" } } })).toBe(2)
   })
 })
+
+describe("aggregate", () => {
+  const aggSchema = defineSchema({
+    post: {
+      columns: {
+        id: z.number().int(),
+        user_id: z.number().int(),
+        views: z.number().int()
+      },
+      defaults: ["id"]
+    }
+  })
+
+  let ao: ReturnType<typeof createOrm<typeof aggSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("post")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("user_id", "integer")
+      .addColumn("views", "integer")
+      .execute()
+    await db
+      .insertInto("post")
+      .values([
+        { user_id: 1, views: 10 },
+        { user_id: 1, views: 20 },
+        { user_id: 2, views: 5 }
+      ])
+      .execute()
+    ao = createOrm(db, aggSchema)
+  })
+
+  it("aggregates count, sum, avg, min, max", async () => {
+    const r = await ao.post.aggregate({
+      _count: { _all: true, views: true },
+      _sum: { views: true },
+      _avg: { views: true },
+      _min: { views: true },
+      _max: { views: true }
+    })
+    expect(r._count).toEqual({ _all: 3, views: 3 })
+    expect(r._sum).toEqual({ views: 35 })
+    expect(r._avg).toEqual({ views: 35 / 3 })
+    expect(r._min).toEqual({ views: 5 })
+    expect(r._max).toEqual({ views: 20 })
+  })
+
+  it("aggregate respects where", async () => {
+    const r = await ao.post.aggregate({
+      where: { user_id: 1 },
+      _sum: { views: true },
+      _count: { _all: true }
+    })
+    expect(r._sum).toEqual({ views: 30 })
+    expect(r._count).toEqual({ _all: 2 })
+  })
+
+  it("groupBy returns one row per group with aggregates", async () => {
+    const rows = await ao.post.groupBy({
+      by: "user_id",
+      _count: { _all: true },
+      _sum: { views: true },
+      orderBy: { user_id: "asc" }
+    })
+    expect(rows).toEqual([
+      { user_id: 1, _count: { _all: 2 }, _sum: { views: 30 } },
+      { user_id: 2, _count: { _all: 1 }, _sum: { views: 5 } }
+    ])
+  })
+
+  it("groupBy supports multiple by columns", async () => {
+    const rows = await ao.post.groupBy({
+      by: ["user_id"],
+      _max: { views: true }
+    })
+    expect(rows.find((r) => r.user_id === 1)?._max).toEqual({ views: 20 })
+  })
+})

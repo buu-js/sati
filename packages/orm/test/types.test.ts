@@ -3,10 +3,13 @@ import { expect, it } from "vitest"
 import {
   createZodSchema,
   defineSchema,
+  type AggregateArgs,
+  type AggregateResult,
   type CreateInput,
   type FindManyArgs,
   type FindManyResult,
   type FindOneResult,
+  type GroupByResult,
   type InferDatabase,
   type UpdateInput,
   type WhereArg
@@ -248,4 +251,41 @@ it("rejects invalid orderBy", () => {
   const badDir: FindManyArgs<typeof schema, "user"> = { orderBy: { name: "up" } }
 
   expect([badCol, badDir]).toHaveLength(2)
+})
+
+it("aggregate and groupBy result types", () => {
+  type Agg = AggregateResult<
+    typeof schema,
+    "user",
+    {
+      _count: { _all: true; id: true }
+      _sum: { id: true }
+    }
+  >
+  check<
+    Both<Agg, { _count: { _all: number; id: number }; _sum: { id: number | null } }>
+  >()
+
+  type G = GroupByResult<
+    typeof schema,
+    "user",
+    {
+      by: "name"
+      _count: { _all: true }
+      _sum: { id: true }
+    }
+  >
+  check<
+    Both<
+      G,
+      Array<{ name: string; _count: { _all: number }; _sum: { id: number | null } }>
+    >
+  >()
+  expect(true).toBe(true)
+})
+
+it("rejects an unknown column in aggregate", () => {
+  // @ts-expect-error unknown column in _sum
+  const bad: AggregateArgs<typeof schema, "user"> = { _sum: { nope: true } }
+  expect(bad).toBeDefined()
 })

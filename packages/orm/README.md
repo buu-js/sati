@@ -73,6 +73,23 @@ const sorted = await orm.user.findMany({
 
 // count matching rows without loading them
 const total = await orm.user.count({ where: { name: { contains: "a" } } })
+
+// aggregate columns over matching rows, or group them
+const stats = await orm.post.aggregate({
+  where: { user_id: 1 },
+  _count: { _all: true },
+  _sum: { views: true },
+  _avg: { views: true },
+  _min: { views: true },
+  _max: { views: true }
+})
+
+const perUser = await orm.post.groupBy({
+  by: ["user_id"],
+  _count: { _all: true },
+  _sum: { views: true },
+  orderBy: { user_id: "asc" }
+})
 ```
 
 ### Relations

@@ -136,6 +136,71 @@ export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
 }
 
 // ---------------------------------------------------------------------------
+// Aggregates (aggregate + groupBy)
+// ---------------------------------------------------------------------------
+
+export type AggregateColumnSpec<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: true
+}
+
+export type AggregateArgs<S extends OrmSchema, T extends TableName<S>> = {
+  where?: WhereArg<S, T>
+  _count?: { _all?: true } & AggregateColumnSpec<S, T>
+  _sum?: AggregateColumnSpec<S, T>
+  _avg?: AggregateColumnSpec<S, T>
+  _min?: AggregateColumnSpec<S, T>
+  _max?: AggregateColumnSpec<S, T>
+}
+
+type AggColumns<S extends OrmSchema, T extends TableName<S>, Spec> = Extract<
+  keyof Spec,
+  ColumnKey<S, T>
+>
+
+type CountAggResult<S extends OrmSchema, T extends TableName<S>, Spec> = {
+  [C in AggColumns<S, T, Spec>]: number
+} & (Spec extends { _all: true } ? { _all: number } : {})
+
+type NumAggResult<S extends OrmSchema, T extends TableName<S>, Spec> = {
+  [C in AggColumns<S, T, Spec>]: number | null
+}
+
+type MinMaxAggResult<S extends OrmSchema, T extends TableName<S>, Spec> = {
+  [C in AggColumns<S, T, Spec>]: Row<S, T>[C] | null
+}
+
+export type AggregateResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  A extends AggregateArgs<S, T>
+> = (A extends { _count: infer C } ? { _count: CountAggResult<S, T, C> } : {}) &
+  (A extends { _sum: infer C } ? { _sum: NumAggResult<S, T, C> } : {}) &
+  (A extends { _avg: infer C } ? { _avg: NumAggResult<S, T, C> } : {}) &
+  (A extends { _min: infer C } ? { _min: MinMaxAggResult<S, T, C> } : {}) &
+  (A extends { _max: infer C } ? { _max: MinMaxAggResult<S, T, C> } : {})
+
+export type GroupByArgs<S extends OrmSchema, T extends TableName<S>> = AggregateArgs<
+  S,
+  T
+> & {
+  by: ColumnKey<S, T>[] | ColumnKey<S, T>
+  orderBy?: OrderByArg<S, T>
+}
+
+export type GroupByResult<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  A extends GroupByArgs<S, T>
+> = Array<
+  {
+    [C in Extract<
+      A["by"] extends readonly (infer C)[] ? C : A["by"],
+      ColumnKey<S, T>
+    >]: Row<S, T>[C]
+  } & AggregateResult<S, T, A>
+>
+
+// ---------------------------------------------------------------------------
 // select / include args
 // ---------------------------------------------------------------------------
 
@@ -275,6 +340,8 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
     args: Args
   ): Promise<FindOneResult<S, T, Args>>
   count(args?: CountArgs<S, T>): Promise<number>
+  aggregate<A extends AggregateArgs<S, T>>(args: A): Promise<AggregateResult<S, T, A>>
+  groupBy<A extends GroupByArgs<S, T>>(args: A): Promise<GroupByResult<S, T, A>>
   create(args: CreateArgs<S, T>): Promise<Row<S, T>>
   createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
   update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>

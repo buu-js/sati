@@ -1,12 +1,18 @@
 import type { Kysely } from "kysely"
+import { runAggregate, runGroupBy } from "./aggregate"
+import { applyOrderBy } from "./include"
 import { loadRows } from "./include"
 import { applyWhere } from "./where"
 import type {
+  AggregateArgs,
+  AggregateResult,
   CountArgs,
   CreateArgs,
   CreateManyArgs,
   DeleteArgs,
   FindManyArgs,
+  GroupByArgs,
+  GroupByResult,
   Model,
   OrmSchema,
   TableName,
@@ -48,6 +54,25 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       qb = filterActive(qb)
       const rows = await qb.execute()
       return Number(rows[0]?.count ?? 0)
+    },
+    aggregate: async (args: AggregateArgs<S, T>) => {
+      return (await runAggregate(
+        db,
+        table,
+        args as never,
+        applyWhere as never,
+        filterActive as never
+      )) as AggregateResult<S, T, never> as never
+    },
+    groupBy: async (args: GroupByArgs<S, T>) => {
+      return (await runGroupBy(
+        db,
+        table,
+        args as never,
+        applyWhere as never,
+        filterActive as never,
+        applyOrderBy as never
+      )) as GroupByResult<S, T, never> as never
     },
     create: async ({ data }: CreateArgs<S, T>) => {
       const rows = await db

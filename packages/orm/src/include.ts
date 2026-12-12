@@ -25,7 +25,7 @@ export interface LoadOptions {
   offset?: number
 }
 
-function applyOrderBy(qb: any, orderBy: unknown): any {
+export function applyOrderBy(qb: any, orderBy: unknown): any {
   if (!orderBy) return qb
   const entries = Array.isArray(orderBy) ? orderBy : [orderBy]
   for (const entry of entries as Array<Record<string, "asc" | "desc">>) {
