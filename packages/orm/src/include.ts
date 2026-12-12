@@ -21,6 +21,8 @@ export interface LoadOptions {
   include?: AnyInclude
   where?: unknown
   orderBy?: unknown
+  distinct?: unknown
+  cursor?: unknown
   limit?: number
   offset?: number
 }
@@ -184,6 +186,31 @@ async function attachRelations(
   }
 }
 
+function distinctAsSelect(distinct: unknown): AnySelect | undefined {
+  if (!distinct) return undefined
+  const cols = (Array.isArray(distinct) ? distinct : [distinct]) as string[]
+  return Object.fromEntries(cols.map((c) => [c, true]))
+}
+
+function applyCursor(qb: any, cursor: unknown, orderBy: unknown): any {
+  if (!cursor || typeof cursor !== "object") return qb
+  const entries = Object.entries(cursor as Record<string, unknown>)
+  if (entries.length === 0) return qb
+  // shortcut: single-field keyset cursor; multi-field tie-breaking not handled.
+  const [field, value] = entries[0]
+  const orders = (Array.isArray(orderBy) ? orderBy : [orderBy]) as Array<
+    Record<string, "asc" | "desc"> | undefined
+  >
+  let direction: "asc" | "desc" = "asc"
+  for (const o of orders) {
+    if (o && o[field] !== undefined) {
+      direction = o[field]
+      break
+    }
+  }
+  return qb.where(field, direction === "desc" ? "<" : ">", value)
+}
+
 export async function loadRows(
   db: Kysely<any>,
   schema: OrmSchema,
@@ -191,18 +218,21 @@ export async function loadRows(
   options: LoadOptions,
   softDelete?: string
 ): Promise<RowRecord[]> {
-  const { select, include, where, orderBy, limit, offset } = options
-  const cols = requiredColumns(schema, table, select, include)
+  const { select, include, where, orderBy, distinct, cursor, limit, offset } = options
+  const effectiveSelect = select ?? distinctAsSelect(distinct)
+  const cols = requiredColumns(schema, table, effectiveSelect, include)
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
   qb = cols ? qb.select(cols) : qb.selectAll()
   qb = applyWhere(qb, where as never, schema, table)
   if (softDelete) qb = qb.where(softDelete, "is", null)
+  if (cursor) qb = applyCursor(qb, cursor, orderBy)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
+  if (distinct) qb = qb.distinct()
   if (limit !== undefined) qb = qb.limit(limit)
   if (offset !== undefined) qb = qb.offset(offset)
 
   const rows: RowRecord[] = await qb.execute()
-  await attachRelations(db, schema, table, rows, select, include, softDelete)
-  return shapeRows(schema, table, rows, select)
+  await attachRelations(db, schema, table, rows, effectiveSelect, include, softDelete)
+  return shapeRows(schema, table, rows, effectiveSelect)
 }

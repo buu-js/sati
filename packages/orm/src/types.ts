@@ -101,6 +101,15 @@ export type OrderByArg<S extends OrmSchema, T extends TableName<S>> =
   | OrderByEntry<S, T>
   | ReadonlyArray<OrderByEntry<S, T>>
 
+export type DistinctArg<S extends OrmSchema, T extends TableName<S>> =
+  | ColumnKey<S, T>[]
+  | ColumnKey<S, T>
+
+/** Keyset pagination cursor; the field must also appear in `orderBy`. */
+export type CursorArg<S extends OrmSchema, T extends TableName<S>> = {
+  [K in ColumnKey<S, T>]?: Row<S, T>[K]
+}
+
 // ---------------------------------------------------------------------------
 // Write input types
 // ---------------------------------------------------------------------------
@@ -331,9 +340,27 @@ export type FindManyArgs<S extends OrmSchema, T extends TableName<S>> = {
   where?: WhereArg<S, T>
   include?: IncludeArg<S, T>
   orderBy?: OrderByArg<S, T>
+  distinct?: DistinctArg<S, T>
+  cursor?: CursorArg<S, T>
   limit?: number
   offset?: number
 }
+
+// distinct acts as an implicit select of the distinct columns
+type SelectOf<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Args
+> = "select" extends keyof Args
+  ? Args["select"]
+  : "distinct" extends keyof Args
+    ? {
+        [K in Extract<
+          Args["distinct"] extends readonly (infer C)[] ? C : Args["distinct"],
+          ColumnKey<S, T>
+        >]: true
+      }
+    : undefined
 
 export type FindManyResult<
   S extends OrmSchema,
@@ -343,7 +370,7 @@ export type FindManyResult<
   RowResult<
     S,
     T,
-    "select" extends keyof Args ? Args["select"] : undefined,
+    SelectOf<S, T, Args>,
     "include" extends keyof Args ? Args["include"] : undefined
   >
 >
@@ -355,7 +382,7 @@ export type FindOneResult<
 > = RowResult<
   S,
   T,
-  "select" extends keyof Args ? Args["select"] : undefined,
+  SelectOf<S, T, Args>,
   "include" extends keyof Args ? Args["include"] : undefined
 > | null
 

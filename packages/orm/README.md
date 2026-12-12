@@ -79,6 +79,14 @@ const sorted = await orm.user.findMany({
 // count matching rows without loading them
 const total = await orm.user.count({ where: { name: { contains: "a" } } })
 
+// distinct column values, and keyset cursor pagination
+const teams = await orm.user.findMany({ distinct: ["team"] })
+const page = await orm.user.findMany({
+  orderBy: { id: "asc" },
+  cursor: { id: 100 }, // rows after id 100
+  limit: 20
+})
+
 // aggregate columns over matching rows, or group them
 const stats = await orm.post.aggregate({
   where: { user_id: 1 },

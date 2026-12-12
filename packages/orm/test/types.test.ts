@@ -331,3 +331,19 @@ it("rejects an unknown column inside a relation filter", () => {
   }
   expect(bad).toBeDefined()
 })
+
+it("distinct narrows the result like select", () => {
+  type R = FindManyResult<typeof schema, "user", { distinct: ["name"] }>
+  check<Both<R, Array<{ name: string }>>>()
+  expect(true).toBe(true)
+})
+
+it("cursor is typed against columns", () => {
+  const ok: FindManyArgs<typeof schema, "user"> = {
+    cursor: { id: 5 },
+    orderBy: { id: "asc" }
+  }
+  // @ts-expect-error unknown cursor column
+  const bad: FindManyArgs<typeof schema, "user"> = { cursor: { nope: 1 } }
+  expect([ok, bad]).toHaveLength(2)
+})

@@ -740,3 +740,65 @@ describe("relation filters (some/every/none)", () => {
     expect(everySql).toContain('not "title" like')
   })
 })
+
+describe("distinct and cursor", () => {
+  const dcSchema = defineSchema({
+    user: {
+      columns: { id: z.number().int(), name: z.string(), team: z.string() },
+      defaults: ["id"]
+    }
+  })
+
+  let dc: ReturnType<typeof createOrm<typeof dcSchema>>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("name", "text")
+      .addColumn("team", "text")
+      .execute()
+    await db
+      .insertInto("user")
+      .values([
+        { name: "a", team: "red" },
+        { name: "b", team: "red" },
+        { name: "c", team: "blue" }
+      ])
+      .execute()
+    dc = createOrm(db, dcSchema)
+  })
+
+  it("distinct returns unique column values", async () => {
+    const teams = await dc.user.findMany({
+      distinct: ["team"],
+      orderBy: { team: "asc" }
+    })
+    expect(teams.map((t) => t.team)).toEqual(["blue", "red"])
+  })
+
+  it("cursor paginates after a keyset value", async () => {
+    const page1 = await dc.user.findMany({ orderBy: { id: "asc" }, limit: 2 })
+    expect(page1.map((u) => u.id)).toEqual([1, 2])
+
+    const last = page1[page1.length - 1].id
+    const page2 = await dc.user.findMany({
+      orderBy: { id: "asc" },
+      cursor: { id: last },
+      limit: 2
+    })
+    expect(page2.map((u) => u.id)).toEqual([3])
+  })
+
+  it("cursor respects descending order", async () => {
+    const rows = await dc.user.findMany({
+      orderBy: { id: "desc" },
+      cursor: { id: 2 },
+      limit: 10
+    })
+    expect(rows.map((u) => u.id)).toEqual([1])
+  })
+})
