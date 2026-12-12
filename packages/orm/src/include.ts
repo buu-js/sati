@@ -1,4 +1,5 @@
 import type { SelectQueryBuilder } from "kysely"
+import { toSnakeCase, deserializeRowFull } from "./naming"
 import { applyWhere } from "./where"
 import { SOFT_DELETE_COLUMN } from "./types"
 import type { ModelCtx } from "./types"
@@ -34,7 +35,7 @@ export function applyOrderBy(qb: any, orderBy: unknown): any {
   const entries = Array.isArray(orderBy) ? orderBy : [orderBy]
   for (const entry of entries as Array<Record<string, "asc" | "desc">>) {
     for (const [column, direction] of Object.entries(entry)) {
-      qb = qb.orderBy(column, direction)
+      qb = qb.orderBy(toSnakeCase(column), direction)
     }
   }
   return qb
@@ -156,15 +157,18 @@ async function attachRelations(
     }
 
     const childCols = requiredColumns(childCtx, childSel, childInc)
+    const physicalTo = toSnakeCase(rel.to)
     // the FK column (rel.to) is needed to group children back to parents
-    const cols = childCols ? Array.from(new Set([...childCols, rel.to])) : undefined
+    const cols = childCols ? Array.from(new Set([...childCols.map(toSnakeCase), physicalTo])) : undefined
     let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(rel.table)
     qb = cols ? qb.select(cols) : qb.selectAll()
-    qb = qb.where(rel.to, "in", keys)
+    qb = qb.where(physicalTo, "in", keys)
     if (childWhere) qb = applyWhere(qb, childWhere as never, childCtx)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
-    if (softDelete && !includeDeleted) qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
-    const children: RowRecord[] = await qb.execute()
+    if (softDelete && !includeDeleted) qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+    const children: RowRecord[] = (await qb.execute()).map((r) =>
+      deserializeRowFull(childCtx.schema[rel.table].columns as Record<string, unknown>, childCtx.dialect, r as Record<string, unknown>)
+    ) as RowRecord[]
 
     await attachRelations(childCtx, children, {
       select: childSel,
@@ -200,20 +204,21 @@ function orderDirection(orderBy: unknown, field: string): "asc" | "desc" {
 // (c1 > v1) OR (c1 = v1 AND c2 > v2) OR ... for asc, flipping > to < for desc.
 function applyCursor(qb: any, cursor: unknown, orderBy: unknown): any {
   if (!cursor || typeof cursor !== "object") return qb
-  const fields = Object.keys(cursor as Record<string, unknown>)
-  if (fields.length === 0) return qb
+  const keys = Object.keys(cursor as Record<string, unknown>)
+  if (keys.length === 0) return qb
 
-  const dirs = fields.map((f) => orderDirection(orderBy, f))
+  const dirs = keys.map((k) => orderDirection(orderBy, k))
 
   return qb.where((eb: any) => {
     const ors: any[] = []
-    for (let i = 0; i < fields.length; i++) {
+    for (let i = 0; i < keys.length; i++) {
+      const physical = toSnakeCase(keys[i])
       const ands: any[] = []
       for (let j = 0; j < i; j++) {
-        ands.push(eb(fields[j], "=", (cursor as any)[fields[j]]))
+        ands.push(eb(toSnakeCase(keys[j]), "=", (cursor as any)[keys[j]]))
       }
       ands.push(
-        eb(fields[i], dirs[i] === "desc" ? "<" : ">", (cursor as any)[fields[i]])
+        eb(physical, dirs[i] === "desc" ? "<" : ">", (cursor as any)[keys[i]])
       )
       ors.push(eb.and(ands))
     }
@@ -241,16 +246,19 @@ export async function loadRows(
   const cols = requiredColumns(ctx, effectiveSelect, include)
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(ctx.table)
-  qb = cols ? qb.select(cols) : qb.selectAll()
+  qb = cols ? qb.select(cols.map(toSnakeCase)) : qb.selectAll()
   qb = applyWhere(qb, where as never, ctx)
-  if (softDelete && !includeDeleted) qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
+  if (softDelete && !includeDeleted) qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
   if (cursor) qb = applyCursor(qb, cursor, orderBy)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (distinct) qb = qb.distinct()
   if (limit !== undefined) qb = qb.limit(limit)
   if (offset !== undefined) qb = qb.offset(offset)
 
-  const rows: RowRecord[] = await qb.execute()
+  // Deserialize to TS keys (and Date values) before shaping/relations.
+  const rows: RowRecord[] = (await qb.execute()).map((r) =>
+    deserializeRowFull(ctx.schema[ctx.table].columns as Record<string, unknown>, ctx.dialect, r as Record<string, unknown>)
+  ) as RowRecord[]
   await attachRelations(ctx, rows, { select: effectiveSelect, include, includeDeleted })
   return shapeRows(ctx, rows, effectiveSelect)
 }

@@ -1,6 +1,7 @@
 import type { Kysely } from "kysely"
 import { applyOrderBy } from "./include"
 import { applyWhere } from "./where"
+import { toSnakeCase } from "./naming"
 import { SOFT_DELETE_COLUMN } from "./types"
 import type { AggregateArgs, GroupByArgs, ModelCtx } from "./types"
 
@@ -28,7 +29,7 @@ function buildAggregate(
   if (args._count) {
     if (args._count._all) selects.push(fn.countAll().as("__c_all"))
     for (const col of specColumns(args._count))
-      selects.push(fn.count(col).as(`__c_${col}`))
+      selects.push(fn.count(toSnakeCase(col)).as(`__c_${col}`))
   }
   for (const [op, spec] of [
     ["_sum", args._sum],
@@ -38,7 +39,7 @@ function buildAggregate(
   ] as const) {
     if (!spec) continue
     for (const col of specColumns(spec)) {
-      selects.push(fn[op.slice(1)](col).as(`__${op}_${col}`))
+      selects.push(fn[op.slice(1)](toSnakeCase(col)).as(`__${op}_${col}`))
     }
   }
 
@@ -75,7 +76,7 @@ export async function runAggregate(
   qb = qb.select(selects)
   qb = applyWhere(qb, args.where ?? {}, ctx)
   if (ctx.softDelete && !args.includeDeleted)
-    qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
+    qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
   const row = await qb.executeTakeFirst()
   return shape(row)
 }
@@ -86,19 +87,20 @@ export async function runGroupBy(
 ): Promise<Array<Record<string, unknown>>> {
   const { selects, shape } = buildAggregate(ctx.db, args)
   const by = (Array.isArray(args.by) ? args.by : [args.by]) as string[]
+  const byPhysical = by.map(toSnakeCase)
 
   let qb: any = ctx.db.selectFrom(ctx.table)
-  qb = qb.select([...by, ...selects])
-  qb = qb.groupBy(by)
+  qb = qb.select([...byPhysical, ...selects])
+  qb = qb.groupBy(byPhysical)
   qb = applyWhere(qb, args.where ?? {}, ctx)
   if (ctx.softDelete && !args.includeDeleted)
-    qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
+    qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
   if (args.orderBy) qb = applyOrderBy(qb, args.orderBy)
 
   const rows: RowRecord[] = await qb.execute()
   return rows.map((row) => {
     const out: Record<string, unknown> = {}
-    for (const col of by) out[col] = row[col]
+    for (const col of by) out[col] = row[toSnakeCase(col)]
     return { ...out, ...shape(row) }
   })
 }

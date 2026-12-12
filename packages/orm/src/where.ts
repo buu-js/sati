@@ -1,5 +1,6 @@
 import { sql } from "kysely"
 import type { ExpressionBuilder } from "kysely"
+import { toSnakeCase, serializeValueForColumn } from "./naming"
 import { columnSqlType } from "./sqltype"
 import type { ModelCtx, WhereArg } from "./types"
 
@@ -65,48 +66,54 @@ function applyOp(
   value: unknown,
   ctx: ModelCtx
 ): any {
-  const columnType = ctx.schema[ctx.table]?.columns?.[column]
+  const zodType = ctx.schema[ctx.table]?.columns?.[column]
   const dialect = ctx.dialect
+  const physical = toSnakeCase(column)
+  const sqliteLike = dialect === "sqlite" || dialect === "d1"
+  const serialize = (v: unknown): unknown =>
+    sqliteLike && zodType ? serializeValueForColumn(zodType, v) : v
+  const serializeEach = (v: unknown): unknown =>
+    sqliteLike && zodType && Array.isArray(v) ? v.map((x) => serializeValueForColumn(zodType, x)) : serialize(v)
   switch (op) {
     case "equals":
-      return eb(column, "=", value)
+      return eb(physical, "=", serialize(value))
     case "not":
-      return eb(column, "!=", value)
+      return eb(physical, "!=", serialize(value))
     case "in":
-      return eb(column, "in", value)
+      return eb(physical, "in", serializeEach(value))
     case "notIn":
-      return eb(column, "not in", value)
+      return eb(physical, "not in", serializeEach(value))
     case "gt":
-      return eb(column, ">", value)
+      return eb(physical, ">", serialize(value))
     case "gte":
-      return eb(column, ">=", value)
+      return eb(physical, ">=", serialize(value))
     case "lt":
-      return eb(column, "<", value)
+      return eb(physical, "<", serialize(value))
     case "lte":
-      return eb(column, "<=", value)
+      return eb(physical, "<=", serialize(value))
     case "contains":
-      return like(eb, column, `%${escapeLike(String(value))}%`)
+      return like(eb, physical, `%${escapeLike(String(value))}%`)
     case "startsWith":
-      return like(eb, column, `${escapeLike(String(value))}%`)
+      return like(eb, physical, `${escapeLike(String(value))}%`)
     case "endsWith":
-      return like(eb, column, `%${escapeLike(String(value))}`)
+      return like(eb, physical, `%${escapeLike(String(value))}`)
     case "has":
       return dialect === "postgres"
-        ? sql`${sql.val(value)} = ANY(${eb.ref(column)})`
+        ? sql`${sql.val(value)} = ANY(${eb.ref(physical)})`
         : // sqlite: the column is a JSON array; check element membership
-          sql`exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = ${sql.val(value)})`
+          sql`exists (select 1 from json_each(${eb.ref(physical)}) where json_each.value = ${sql.val(value)})`
     case "hasEvery":
       return dialect === "postgres"
-        ? eb(column, "@>", sql`${sql.val(value)}::${sql.raw(columnSqlType(columnType, "postgres"))}`)
+        ? eb(physical, "@>", sql`${sql.val(value)}::${sql.raw(columnSqlType(zodType, "postgres"))}`)
         : // sqlite: every value in the list must be in the column's array
-          sql`not exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where not exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = je.value))`
+          sql`not exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where not exists (select 1 from json_each(${eb.ref(physical)}) where json_each.value = je.value))`
     case "hasSome":
       return dialect === "postgres"
-        ? eb(column, "&&", sql`${sql.val(value)}::${sql.raw(columnSqlType(columnType, "postgres"))}`)
+        ? eb(physical, "&&", sql`${sql.val(value)}::${sql.raw(columnSqlType(zodType, "postgres"))}`)
         : // sqlite: any value in the list is in the column's array
-          sql`exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = je.value))`
+          sql`exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where exists (select 1 from json_each(${eb.ref(physical)}) where json_each.value = je.value))`
     default:
-      return eb(column, "=", value)
+      return eb(physical, "=", serialize(value))
   }
 }
 
@@ -125,7 +132,7 @@ function existsForRelation(
     eb
       .selectFrom(child)
       .select(sql<number>`1`.as("_exists"))
-      .whereRef(`${child}.${rel.to}`, "=", `${ctx.table}.${rel.from}`)
+      .whereRef(`${child}.${toSnakeCase(rel.to)}`, "=", `${ctx.table}.${toSnakeCase(rel.from)}`)
       .where((ceb: Eb) => {
         const cond = whereExpr(ceb, childWhere, { ...ctx, table: child })
         return negateChild ? ceb.not(cond) : cond

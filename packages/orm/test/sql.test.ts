@@ -37,7 +37,7 @@ describe("generateSql", () => {
     expect(sql.indexOf("user")).toBeLessThan(sql.indexOf("post"))
     expect(sql).toContain('"id" serial not null primary key')
     expect(sql).toContain('"email" text unique')
-    expect(sql).toContain('"createdAt" timestamptz not null default now()')
+    expect(sql).toContain('"created_at" timestamptz not null default now()')
     expect(sql).toContain(
       'foreign key ("user_id") references "user" ("id") on delete cascade'
     )
@@ -47,7 +47,7 @@ describe("generateSql", () => {
   it("emits sqlite DDL with integer pk and no pg types", () => {
     const sql = generateSql(schema, { dialect: "sqlite" })
     expect(sql).toContain('"id" integer not null primary key autoincrement')
-    expect(sql).toContain('"createdAt" text not null default now()')
+    expect(sql).toContain('"created_at" integer not null default now()')
     expect(sql).not.toContain("timestamptz")
     expect(sql).not.toContain("jsonb")
   })
@@ -214,6 +214,27 @@ describe("expression and partial indexes", () => {
       })
     })
     expect(generateSql(s)).toContain('index "m_lower_code__idx" on "m" (lower(code))')
+  })
+})
+
+describe("snake_case physical columns", () => {
+  it("emits snake DDL on both dialects for multi-word columns", () => {
+    const s = combine({
+      t: defineTable({
+        columns: {
+          id: z.number().int(),
+          idCardNumber: z.string(),
+          organizationId: z.number().int()
+        },
+        columnsMeta: { id: { primaryKey: true } }
+      })
+    })
+    const pg = generateSql(s)
+    expect(pg).toContain('"id_card_number" text not null')
+    expect(pg).toContain('"organization_id" integer not null')
+    const sq = generateSql(s, { dialect: "sqlite" })
+    expect(sq).toContain('"id_card_number" text not null')
+    expect(sq).toContain('"organization_id" integer not null')
   })
 })
 

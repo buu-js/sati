@@ -1,6 +1,7 @@
 import { sql } from "kysely"
 import type { Kysely } from "kysely"
 import type { z } from "zod"
+import { toSnakeCase } from "./naming"
 import { columnSqlType, zodInfo } from "./sqltype"
 import type {
   CheckDef,
@@ -47,9 +48,9 @@ function collectFks(schema: OrmSchema): Fk[] {
     for (const rel of Object.values(model.relations ?? {})) {
       fks.push({
         table: rel.table,
-        column: rel.to,
+        column: toSnakeCase(rel.to),
         refTable: table,
-        refColumn: rel.from,
+        refColumn: toSnakeCase(rel.from),
         onDelete: rel.onDelete,
         onUpdate: rel.onUpdate
       })
@@ -150,10 +151,10 @@ function createTable(
   inlineFks: Fk[],
   dialect: SqlDialect
 ): string {
-  const composite = primaryKey ?? []
+  const composite = (primaryKey ?? []).map(toSnakeCase)
   const lines: string[] = Object.keys(columns).map((name) =>
     renderColumn(
-      name,
+      toSnakeCase(name),
       columnShape(columns[name], columnsMeta?.[name], dialect),
       dialect,
       composite.length > 0
@@ -187,7 +188,7 @@ function createIndex(
   where?: string
 ): string {
   const idx = name ?? indexName(table, columns, expression)
-  const cols = columns.map(quote)
+  const cols = columns.map(toSnakeCase).map(quote)
   if (expression) cols.push(expression)
   const parts = [
     `create ${unique ? "unique " : ""}index ${quote(idx)} on ${quote(table)} (${cols.join(", ")})`
@@ -322,7 +323,7 @@ export type SchemaSnapshot = Record<string, TableSnapshot>
 
 /** Resolves the index name the same way `createIndex` does, so snapshots match. */
 function indexName(table: string, columns: readonly string[], expression?: string): string {
-  const base = columns.length > 0 ? columns.join("_") : expression?.replace(/[^a-zA-Z0-9_]/g, "_") ?? "expr"
+  const base = columns.length > 0 ? columns.map(toSnakeCase).join("_") : expression?.replace(/[^a-zA-Z0-9_]/g, "_") ?? "expr"
   return `${table}_${base}_idx`
 }
 
@@ -334,7 +335,7 @@ function resolveIndexes(schema: OrmSchema, table: string): IndexSnapshot[] {
       if (meta.index) {
         out.push({
           name: typeof meta.index === "string" ? meta.index : indexName(table, [column]),
-          columns: [column],
+          columns: [toSnakeCase(column)],
           unique: false
         })
       }
@@ -343,7 +344,7 @@ function resolveIndexes(schema: OrmSchema, table: string): IndexSnapshot[] {
   for (const idx of model.indexes ?? []) {
     out.push({
       name: idx.name ?? indexName(table, idx.columns, idx.expression),
-      columns: [...idx.columns],
+      columns: idx.columns.map(toSnakeCase),
       expression: idx.expression,
       where: idx.where,
       unique: idx.unique === true
@@ -366,11 +367,11 @@ export function schemaSnapshot<const S extends OrmSchema>(
   for (const [table, model] of Object.entries(schema)) {
     const columns: Record<string, ColumnSnapshot> = {}
     for (const [name, zodType] of Object.entries(model.columns)) {
-      columns[name] = columnShape(zodType, model.columnsMeta?.[name], dialect)
+      columns[toSnakeCase(name)] = columnShape(zodType, model.columnsMeta?.[name], dialect)
     }
     out[table] = {
       columns,
-      primaryKey: model.primaryKey ? [...model.primaryKey] : [],
+      primaryKey: model.primaryKey ? model.primaryKey.map(toSnakeCase) : [],
       indexes: resolveIndexes(schema, table),
       checks: (model.checks ?? []).map((c) => ({ name: c.name, expr: c.expr })),
       fks: fks

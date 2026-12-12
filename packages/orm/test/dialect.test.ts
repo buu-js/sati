@@ -19,7 +19,9 @@ function sqliteShim(path: string): { close(): void; prepare(sql: string): Sqlite
     close: () => db.close(),
     prepare: (sql: string): SqliteStatement => {
       const stmt: StatementSync = db.prepare(sql)
-      const reader = sql.trimStart().toLowerCase().startsWith("select")
+      const reader =
+        sql.trimStart().toLowerCase().startsWith("select") ||
+        /\breturning\b/i.test(sql)
       return {
         reader,
         all: (params) => stmt.all(...(params as SQLInputValue[])),
@@ -59,6 +61,40 @@ beforeAll(async () => {
     ])
     .execute()
   orm = createOrm(db, schema, { dialect: "sqlite" })
+})
+
+describe("sqlite date columns", () => {
+  it("round-trips a Date as integer ms via create/findMany", async () => {
+    const schema2 = combine({
+      event: defineTable({
+        columns: { id: z.number().int(), createdAt: z.date() },
+        defaults: ["id"],
+        softDelete: false
+      })
+    })
+    const sqlite2 = sqliteShim(":memory:")
+    const db2 = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite2 }) })
+    await db2.schema
+      .createTable("event")
+      .addColumn("id", "integer", (c) => c.primaryKey())
+      .addColumn("created_at", "integer")
+      .execute()
+    const orm2 = createOrm(db2, schema2, { dialect: "sqlite" })
+
+    const at = new Date("2024-01-02T03:04:05.678Z")
+    const created = await orm2.event.create({ data: { createdAt: at } })
+    expect(created.createdAt).toEqual(at)
+
+    // stored as integer milliseconds
+    const raw = db2
+      .selectFrom("event")
+      .selectAll()
+    const rows = await raw.execute()
+    expect(rows[0].created_at).toBe(at.getTime())
+
+    const found = await orm2.event.findMany()
+    expect(found[0].createdAt).toEqual(at)
+  })
 })
 
 describe("sqlite array operators", () => {

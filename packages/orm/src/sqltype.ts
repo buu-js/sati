@@ -132,6 +132,7 @@ function scalarSqlType(info: ZodInfo, dialect: SqlDialect): string {
     case "boolean":
       return "integer"
     case "date":
+      return "integer"
     case "json":
       return "text"
     default:

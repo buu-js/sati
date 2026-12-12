@@ -2,7 +2,7 @@ import { Kysely, PostgresDialect } from "kysely"
 import { newDb } from "pg-mem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, createOrm, relations, defineTable, many, one } from "../src"
+import { combine, createOrm, relations, defineTable, many, one, type OrmWithModels } from "../src"
 
 const user = defineTable({
   columns: { id: z.number().int(), name: z.string() },
@@ -289,14 +289,14 @@ describe("soft delete", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deletedAt", "timestamptz")
+      .addColumn("deleted_at", "timestamptz")
       .execute()
     await db.schema
       .createTable("post")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("user_id", "integer")
       .addColumn("title", "text")
-      .addColumn("deletedAt", "timestamptz")
+      .addColumn("deleted_at", "timestamptz")
       .execute()
 
     softOrm = createOrm(db, softSchema)
@@ -793,6 +793,41 @@ describe("distinct and cursor", () => {
     })
     expect(rows.map((u) => u.id)).toEqual([1])
   })
+
+})
+
+describe("cursor on a multi-word camelCase column", () => {
+  const pSchema = combine({
+    user: defineTable({
+      columns: { id: z.number().int(), teamId: z.number().int() },
+      defaults: ["id"],
+      softDelete: false
+    })
+  })
+
+  let p: OrmWithModels<typeof pSchema>
+
+  beforeAll(async () => {
+    const mem = newDb()
+    const { Pool } = mem.adapters.createPg()
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+    await db.schema
+      .createTable("user")
+      .addColumn("id", "serial", (c) => c.primaryKey())
+      .addColumn("team_id", "integer")
+      .execute()
+    await db.insertInto("user").values([{ team_id: 1 }, { team_id: 2 }, { team_id: 3 }]).execute()
+    p = createOrm(db, pSchema)
+  })
+
+  it("resolves the camelCase cursor key against its snake physical column", async () => {
+    const rows = await p.user.findMany({
+      orderBy: { id: "asc" },
+      cursor: { id: 1, teamId: 3 },
+      limit: 10
+    })
+    expect(rows.map((u) => u.id)).toEqual([2, 3])
+  })
 })
 
 describe("includeDeleted", () => {
@@ -813,7 +848,7 @@ describe("includeDeleted", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deletedAt", "timestamptz")
+      .addColumn("deleted_at", "timestamptz")
       .execute()
     await db
       .insertInto("user")
@@ -1106,7 +1141,7 @@ describe("aggregate and groupBy includeDeleted", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deletedAt", "timestamptz")
+      .addColumn("deleted_at", "timestamptz")
       .execute()
     await db
       .insertInto("user")
