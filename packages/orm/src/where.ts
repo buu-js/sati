@@ -1,6 +1,7 @@
 import { sql } from "kysely"
 import type { ExpressionBuilder } from "kysely"
-import type { OrmSchema, WhereArg } from "./types"
+import { columnSqlType } from "./sqltype"
+import type { ModelCtx, WhereArg } from "./types"
 
 const FILTER_OPS = new Set([
   "equals",
@@ -21,52 +22,6 @@ const FILTER_OPS = new Set([
 
 const RELATION_FILTERS = new Set(["some", "every", "none"])
 
-// Derives the Postgres array cast from the zod column type (z.array(...)), so
-// @> / && params become a concrete array type (pg otherwise sees `record`).
-function arrayType(columnType: unknown): string {
-  // unwrap optional/nullable/default wrappers down to the array schema
-  let s: any = columnType
-  for (let i = 0; i < 8 && s; i++) {
-    const t = s._zod?.def?.type
-    if (t === "array") break
-    if (
-      t === "optional" ||
-      t === "nullable" ||
-      t === "default" ||
-      t === "effects" ||
-      t === "pipe" ||
-      t === "readonly"
-    ) {
-      s = typeof s.unwrap === "function" ? s.unwrap() : s._def?.innerType
-      continue
-    }
-    return "text[]"
-  }
-  const el = s?._zod?.def?.element
-  const defType = el?.def?.type
-  const format = el?.def?.format
-  const checks = el?.def?.checks as Array<{ format?: string }> | undefined
-  const isUuid = format === "uuid" || checks?.some((c) => c.format === "uuid") === true
-  if (defType === "string" && isUuid) return "uuid[]"
-  switch (defType) {
-    case "number":
-      return "numeric[]"
-    case "bigint":
-      return "bigint[]"
-    case "boolean":
-      return "boolean[]"
-    case "date":
-      return "timestamptz[]"
-    case "object":
-    case "record":
-    case "any":
-    case "unknown":
-      return "jsonb[]"
-    default:
-      return "text[]"
-  }
-}
-
 function isFilterOps(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
@@ -84,14 +39,12 @@ function escapeLike(value: string): string {
 }
 
 function isRelationFilter(
-  schema: OrmSchema | undefined,
-  table: string,
+  ctx: ModelCtx,
   key: string,
   value: unknown
 ): value is Record<string, unknown> {
-  if (!schema || !value || typeof value !== "object" || Array.isArray(value))
-    return false
-  if (schema[table]?.relations?.[key] === undefined) return false
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  if (ctx.schema[ctx.table]?.relations?.[key] === undefined) return false
   return Object.keys(value).every((k) => RELATION_FILTERS.has(k))
 }
 
@@ -99,13 +52,21 @@ function isRelationFilter(
 // enforced by the typed `WhereArg` at the public boundary.
 type Eb = ExpressionBuilder<any, any>
 
+function like(eb: Eb, column: string, pattern: string): any {
+  return pattern.includes("\\")
+    ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
+    : eb(column, "like", pattern)
+}
+
 function applyOp(
   eb: Eb,
   column: string,
   op: string,
   value: unknown,
-  columnType?: unknown
+  ctx: ModelCtx
 ): any {
+  const columnType = ctx.schema[ctx.table]?.columns?.[column]
+  const dialect = ctx.dialect
   switch (op) {
     case "equals":
       return eb(column, "=", value)
@@ -123,33 +84,27 @@ function applyOp(
       return eb(column, "<", value)
     case "lte":
       return eb(column, "<=", value)
-    case "contains": {
-      const v = String(value)
-      const pattern = `%${escapeLike(v)}%`
-      return pattern.includes("\\")
-        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
-        : eb(column, "like", pattern)
-    }
-    case "startsWith": {
-      const v = String(value)
-      const pattern = `${escapeLike(v)}%`
-      return pattern.includes("\\")
-        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
-        : eb(column, "like", pattern)
-    }
-    case "endsWith": {
-      const v = String(value)
-      const pattern = `%${escapeLike(v)}`
-      return pattern.includes("\\")
-        ? sql`${eb.ref(column)} like ${sql.val(pattern)} escape '\\'`
-        : eb(column, "like", pattern)
-    }
+    case "contains":
+      return like(eb, column, `%${escapeLike(String(value))}%`)
+    case "startsWith":
+      return like(eb, column, `${escapeLike(String(value))}%`)
+    case "endsWith":
+      return like(eb, column, `%${escapeLike(String(value))}`)
     case "has":
-      return sql`${sql.val(value)} = ANY(${eb.ref(column)})`
+      return dialect === "postgres"
+        ? sql`${sql.val(value)} = ANY(${eb.ref(column)})`
+        : // sqlite: the column is a JSON array; check element membership
+          sql`exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = ${sql.val(value)})`
     case "hasEvery":
-      return eb(column, "@>", sql`${sql.val(value)}::${sql.raw(arrayType(columnType))}`)
+      return dialect === "postgres"
+        ? eb(column, "@>", sql`${sql.val(value)}::${sql.raw(columnSqlType(columnType, "postgres"))}`)
+        : // sqlite: every value in the list must be in the column's array
+          sql`not exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where not exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = je.value))`
     case "hasSome":
-      return eb(column, "&&", sql`${sql.val(value)}::${sql.raw(arrayType(columnType))}`)
+      return dialect === "postgres"
+        ? eb(column, "&&", sql`${sql.val(value)}::${sql.raw(columnSqlType(columnType, "postgres"))}`)
+        : // sqlite: any value in the list is in the column's array
+          sql`exists (select 1 from json_each(${sql.val(JSON.stringify(value))}) je where exists (select 1 from json_each(${eb.ref(column)}) where json_each.value = je.value))`
     default:
       return eb(column, "=", value)
   }
@@ -159,21 +114,20 @@ function applyOp(
 // applies a child where clause. `negateChild` inverts the child condition (for `every`).
 function existsForRelation(
   eb: Eb,
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   relationName: string,
   childWhere: Record<string, unknown>,
   negateChild: boolean
 ): any {
-  const rel = schema[table].relations![relationName]
+  const rel = ctx.schema[ctx.table].relations![relationName]
   const child = rel.table
   return eb.exists(
     eb
       .selectFrom(child)
       .select(sql<number>`1`.as("_exists"))
-      .whereRef(`${child}.${rel.to}`, "=", `${table}.${rel.from}`)
+      .whereRef(`${child}.${rel.to}`, "=", `${ctx.table}.${rel.from}`)
       .where((ceb: Eb) => {
-        const cond = whereExpr(ceb, childWhere, schema, child)
+        const cond = whereExpr(ceb, childWhere, { ...ctx, table: child })
         return negateChild ? ceb.not(cond) : cond
       })
   )
@@ -181,30 +135,19 @@ function existsForRelation(
 
 function relationFilterExpr(
   eb: Eb,
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   relationName: string,
   filter: Record<string, unknown>
 ): any {
   const parts: any[] = []
   if (filter.some) {
-    parts.push(
-      existsForRelation(eb, schema, table, relationName, filter.some as never, false)
-    )
+    parts.push(existsForRelation(eb, ctx, relationName, filter.some as never, false))
   }
   if (filter.every) {
-    parts.push(
-      eb.not(
-        existsForRelation(eb, schema, table, relationName, filter.every as never, true)
-      )
-    )
+    parts.push(eb.not(existsForRelation(eb, ctx, relationName, filter.every as never, true)))
   }
   if (filter.none) {
-    parts.push(
-      eb.not(
-        existsForRelation(eb, schema, table, relationName, filter.none as never, false)
-      )
-    )
+    parts.push(eb.not(existsForRelation(eb, ctx, relationName, filter.none as never, false)))
   }
   return eb.and(parts)
 }
@@ -212,33 +155,30 @@ function relationFilterExpr(
 function whereExpr(
   eb: Eb,
   where: Record<string, unknown>,
-  schema?: OrmSchema,
-  table?: string
+  ctx: ModelCtx
 ): any {
   const parts: any[] = []
   for (const [key, value] of Object.entries(where)) {
     if (key === "AND") {
       const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
-      parts.push(eb.and(list.map((w) => whereExpr(eb, w, schema, table))))
+      parts.push(eb.and(list.map((w) => whereExpr(eb, w, ctx))))
     } else if (key === "OR") {
       const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
-      parts.push(eb.or(list.map((w) => whereExpr(eb, w, schema, table))))
+      parts.push(eb.or(list.map((w) => whereExpr(eb, w, ctx))))
     } else if (key === "NOT") {
-      parts.push(eb.not(whereExpr(eb, value as Record<string, unknown>, schema, table)))
-    } else if (isRelationFilter(schema, table ?? "", key, value)) {
-      parts.push(relationFilterExpr(eb, schema!, table!, key, value))
+      parts.push(eb.not(whereExpr(eb, value as Record<string, unknown>, ctx)))
+    } else if (isRelationFilter(ctx, key, value)) {
+      parts.push(relationFilterExpr(eb, ctx, key, value))
     } else if (isFilterOps(value)) {
       for (const [op, val] of Object.entries(value)) {
         if (op === "not" && isFilterOps(val)) {
-          parts.push(eb.not(whereExpr(eb, val, schema, table)))
+          parts.push(eb.not(whereExpr(eb, val, ctx)))
         } else {
-          parts.push(applyOp(eb, key, op, val, schema?.[table ?? ""]?.columns?.[key]))
+          parts.push(applyOp(eb, key, op, val, ctx))
         }
       }
     } else {
-      parts.push(
-        applyOp(eb, key, "equals", value, schema?.[table ?? ""]?.columns?.[key])
-      )
+      parts.push(applyOp(eb, key, "equals", value, ctx))
     }
   }
   return eb.and(parts)
@@ -246,12 +186,9 @@ function whereExpr(
 
 export function applyWhere(
   qb: any,
-  where?: WhereArg<never, never>,
-  schema?: OrmSchema,
-  table?: string
+  where: WhereArg<never, never> | undefined,
+  ctx: ModelCtx
 ): any {
   if (!where || Object.keys(where).length === 0) return qb
-  return qb.where((eb: Eb) =>
-    whereExpr(eb, where as Record<string, unknown>, schema, table)
-  )
+  return qb.where((eb: Eb) => whereExpr(eb, where as Record<string, unknown>, ctx))
 }

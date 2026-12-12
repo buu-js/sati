@@ -1,7 +1,6 @@
 import { sql } from "kysely"
-import type { Kysely } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
-import { applyOrderBy } from "./include"
+import { SOFT_DELETE_COLUMN } from "./types"
 import { loadRows } from "./include"
 import { applyWhere } from "./where"
 import type {
@@ -15,6 +14,7 @@ import type {
   GroupByArgs,
   GroupByResult,
   Model,
+  ModelCtx,
   OrmSchema,
   TableName,
   UpdateArgs,
@@ -23,7 +23,8 @@ import type {
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
 
-function relationNames(
+// The relation names that appear as keys in a write payload (nested create).
+function relationKeysIn(
   data: unknown,
   relations: Record<string, unknown> | undefined
 ): Set<string> {
@@ -67,20 +68,19 @@ function buildUpdateSet(data: Record<string, unknown>): any {
 // Inserts one row and recurses into nested relation children. `parentKey` is
 // filled onto each child's `to` column before insertion.
 async function insertNested(
-  trx: Kysely<any>,
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   data: Record<string, any>,
   parentKey?: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
+  const { db, schema, table } = ctx
   const relations = schema[table]?.relations
-  const nested = relationNames(data, relations)
+  const nested = relationKeysIn(data, relations)
   const scalars: Record<string, unknown> = { ...parentKey }
   for (const [k, v] of Object.entries(data)) {
     if (!nested.has(k)) scalars[k] = v
   }
 
-  const inserted = await trx
+  const inserted = await db
     .insertInto(table)
     .values(scalars as never)
     .returningAll()
@@ -91,17 +91,18 @@ async function insertNested(
     const rel = relations![relName]
     const arg = data[relName]
     const fk = { [rel.to]: row[rel.from] }
+    const childCtx = { ...ctx, table: rel.table }
 
     if (arg.create !== undefined) {
       const children = (Array.isArray(arg.create) ? arg.create : [arg.create]) as any[]
       for (const child of children) {
-        await insertNested(trx, schema, rel.table, child, fk)
+        await insertNested(childCtx, child, fk)
       }
     }
 
     if (arg.createMany?.data !== undefined) {
       const rows = (arg.createMany.data as any[]).map((c) => ({ ...c, ...fk }))
-      await trx
+      await db
         .insertInto(rel.table)
         .values(rows as never)
         .execute()
@@ -112,14 +113,14 @@ async function insertNested(
         Array.isArray(arg.connect) ? arg.connect : [arg.connect]
       ) as any[]
       for (const where of connects) {
-        let qb: any = trx.updateTable(rel.table).set(fk as never)
-        qb = applyWhere(qb, where as never, schema, rel.table)
+        let qb: any = db.updateTable(rel.table).set(fk as never)
+        qb = applyWhere(qb, where as never, childCtx)
         await qb.execute()
       }
     }
 
     if (arg.disconnectAll === true) {
-      await trx
+      await db
         .updateTable(rel.table)
         .set({ [rel.to]: null } as never)
         .where(rel.to, "=", row[rel.from])
@@ -127,7 +128,7 @@ async function insertNested(
     } else if (arg.disconnect !== undefined) {
       if (typeof arg.disconnect === "boolean") {
         // to-one: clear the single connected child
-        await trx
+        await db
           .updateTable(rel.table)
           .set({ [rel.to]: null } as never)
           .where(rel.to, "=", row[rel.from])
@@ -137,8 +138,8 @@ async function insertNested(
           Array.isArray(arg.disconnect) ? arg.disconnect : [arg.disconnect]
         ) as any[]
         for (const where of disconnects) {
-          let qb: any = trx.updateTable(rel.table).set({ [rel.to]: null } as never)
-          qb = applyWhere(qb, where as never, schema, rel.table)
+          let qb: any = db.updateTable(rel.table).set({ [rel.to]: null } as never)
+          qb = applyWhere(qb, where as never, childCtx)
           await qb.execute()
         }
       }
@@ -148,64 +149,43 @@ async function insertNested(
 }
 
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
-  db: Kysely<any>,
-  schema: S,
-  table: T,
-  softDelete?: string
+  ctx: ModelCtx<S, T>
 ): Model<S, T> {
-  const filterActive = (qb: any) => (softDelete ? qb.where(softDelete, "is", null) : qb)
+  const { db, schema, table, softDelete } = ctx
+  const filterActive = (qb: any) => (softDelete ? qb.where(SOFT_DELETE_COLUMN, "is", null) : qb)
 
   return {
     findMany: async (args?: FindManyArgs<S, T>) => {
-      return (await loadRows(
-        db,
-        schema,
-        table,
-        (args ?? {}) as never,
-        softDelete
-      )) as never
+      return (await loadRows(ctx, (args ?? {}) as never)) as never
     },
     findOne: async (args?: FindManyArgs<S, T>) => {
-      const rows = await loadRows(
-        db,
-        schema,
-        table,
-        { ...(args ?? {}), limit: 1 } as never,
-        softDelete
-      )
+      const rows = await loadRows(ctx, { ...(args ?? {}), limit: 1 } as never)
       return (rows[0] ?? null) as never
     },
     count: async (args?: CountArgs<S, T>) => {
       let qb: any = db.selectFrom(table)
       qb = qb.select(db.fn.countAll().as("count"))
-      qb = applyWhere(qb, (args?.where ?? {}) as never, schema, table)
+      qb = applyWhere(qb, (args?.where ?? {}) as never, ctx)
       if (!args?.includeDeleted) qb = filterActive(qb)
       const rows = await qb.execute()
       return Number(rows[0]?.count ?? 0)
     },
     aggregate: async (args: AggregateArgs<S, T>) => {
-      return (await runAggregate(
-        db,
-        table,
-        args as never,
-        (qb: any, where: unknown) =>
-          applyWhere(qb, where as never, schema, table) as never,
-        ((qb: any) => (args.includeDeleted ? qb : filterActive(qb))) as never
-      )) as AggregateResult<S, T, never> as never
+      return (await runAggregate(ctx, args as never)) as AggregateResult<
+        S,
+        T,
+        never
+      > as never
     },
     groupBy: async (args: GroupByArgs<S, T>) => {
-      return (await runGroupBy(
-        db,
-        table,
-        args as never,
-        (qb: any, where: unknown) =>
-          applyWhere(qb, where as never, schema, table) as never,
-        ((qb: any) => (args.includeDeleted ? qb : filterActive(qb))) as never,
-        applyOrderBy as never
-      )) as GroupByResult<S, T, never> as never
+      return (await runGroupBy(ctx, args as never)) as GroupByResult<
+        S,
+        T,
+        never
+      > as never
     },
     create: async ({ data }: CreateArgs<S, T>) => {
-      const nested = relationNames(data, schema[table]?.relations)
+      const nested = relationKeysIn(data, schema[table]?.relations)
       if (nested.size === 0) {
         const rows = await db
           .insertInto(table)
@@ -215,8 +195,13 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
         return rows[0] as never
       }
 
+      // D1 has no interactive transactions; nested writes run without one.
+      if (ctx.dialect === "d1") {
+        return (await insertNested(ctx, data as Record<string, any>)) as never
+      }
+
       return (await db.transaction().execute(async (trx) => {
-        return insertNested(trx, schema, table, data as Record<string, any>)
+        return insertNested({ ...ctx, db: trx }, data as Record<string, any>)
       })) as never
     },
     createMany: async ({ data }: CreateManyArgs<S, T>) => {
@@ -228,7 +213,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     },
     update: async ({ where, data }: UpdateArgs<S, T>) => {
       let qb: any = db.updateTable(table).set(buildUpdateSet(data as never))
-      qb = applyWhere(qb, where as never, schema, table)
+      qb = applyWhere(qb, where as never, ctx)
       qb = filterActive(qb)
       return (await qb.returningAll().execute()) as never
     },
@@ -248,28 +233,28 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     remove: async ({ where }: DeleteArgs<S, T>) => {
       if (!softDelete) {
         throw new Error(
-          `remove() requires softDelete config: defineSchema(schema, { softDelete: "deletedAt" })`
+          `remove() requires soft delete: defineTable({ ..., softDelete: false }) disabled it`
         )
       }
-      let qb: any = db.updateTable(table).set({ [softDelete]: new Date() } as never)
-      qb = applyWhere(qb, where as never, schema, table)
-      qb = qb.where(softDelete, "is", null)
+      let qb: any = db.updateTable(table).set({ [SOFT_DELETE_COLUMN]: new Date() } as never)
+      qb = applyWhere(qb, where as never, ctx)
+      qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
       return (await qb.returningAll().execute()) as never
     },
     restore: async ({ where }: DeleteArgs<S, T>) => {
       if (!softDelete) {
         throw new Error(
-          `restore() requires softDelete config: defineSchema(schema, { softDelete: "deletedAt" })`
+          `restore() requires soft delete: defineTable({ ..., softDelete: false }) disabled it`
         )
       }
-      let qb: any = db.updateTable(table).set({ [softDelete]: null } as never)
-      qb = applyWhere(qb, where as never, schema, table)
-      qb = qb.where(softDelete, "is not", null)
+      let qb: any = db.updateTable(table).set({ [SOFT_DELETE_COLUMN]: null } as never)
+      qb = applyWhere(qb, where as never, ctx)
+      qb = qb.where(SOFT_DELETE_COLUMN, "is not", null)
       return (await qb.returningAll().execute()) as never
     },
     destroy: async ({ where }: DeleteArgs<S, T>) => {
       let qb: any = db.deleteFrom(table)
-      qb = applyWhere(qb, where as never, schema, table)
+      qb = applyWhere(qb, where as never, ctx)
       return (await qb.returningAll().execute()) as never
     }
   } as Model<S, T>

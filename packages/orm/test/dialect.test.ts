@@ -1,0 +1,89 @@
+import { Kysely, SqliteDialect } from "kysely"
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite"
+import { beforeAll, describe, expect, it } from "vitest"
+import { z } from "zod"
+import { combine, createOrm, defineTable, type OrmWithModels } from "../src"
+
+// node:sqlite's StatementSync lacks the `reader` flag Kysely's SqliteDriver
+// uses to route reads vs writes. This shim infers it from the SQL.
+type SqliteStatement = {
+  reader: boolean
+  all(parameters: readonly unknown[]): unknown[]
+  run(parameters: readonly unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }
+  iterate(parameters: readonly unknown[]): IterableIterator<unknown>
+}
+
+function sqliteShim(path: string): { close(): void; prepare(sql: string): SqliteStatement } {
+  const db = new DatabaseSync(path)
+  return {
+    close: () => db.close(),
+    prepare: (sql: string): SqliteStatement => {
+      const stmt: StatementSync = db.prepare(sql)
+      const reader = sql.trimStart().toLowerCase().startsWith("select")
+      return {
+        reader,
+        all: (params) => stmt.all(...(params as SQLInputValue[])),
+        run: (params) => stmt.run(...(params as SQLInputValue[])),
+        iterate: (params) => stmt.iterate(...(params as SQLInputValue[]))
+      }
+    }
+  }
+}
+
+// SQLite stores array columns as JSON text. The array operators must run via
+// json_each and return correct rows, not throw.
+const schema = combine({
+  tag: defineTable({
+    columns: { id: z.number().int(), names: z.array(z.string()) },
+    defaults: ["id"],
+    softDelete: false
+  })
+})
+
+let db: Kysely<any>
+let orm: OrmWithModels<typeof schema>
+
+beforeAll(async () => {
+  const sqlite = sqliteShim(":memory:")
+  db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) })
+  await db.schema
+    .createTable("tag")
+    .addColumn("id", "integer", (c) => c.primaryKey())
+    .addColumn("names", "text")
+    .execute()
+  await db
+    .insertInto("tag")
+    .values([
+      { names: JSON.stringify(["a", "b"]) },
+      { names: JSON.stringify(["b", "c"]) }
+    ])
+    .execute()
+  orm = createOrm(db, schema, { dialect: "sqlite" })
+})
+
+describe("sqlite array operators", () => {
+  it("has: element membership", async () => {
+    const rows = await orm.tag.findMany({
+      where: { names: { has: "a" } },
+      select: { id: true }
+    })
+    expect(rows).toEqual([{ id: 1 }])
+  })
+
+  it("hasEvery: contains all listed values", async () => {
+    const rows = await orm.tag.findMany({
+      where: { names: { hasEvery: ["a", "b"] } },
+      select: { id: true }
+    })
+    expect(rows).toEqual([{ id: 1 }])
+  })
+
+  it("hasSome: overlaps any listed value", async () => {
+    const rows = await orm.tag.findMany({
+      where: { names: { hasSome: ["a", "c"] } },
+      select: { id: true },
+      orderBy: { id: "asc" }
+    })
+    expect(rows).toEqual([{ id: 1 }, { id: 2 }])
+  })
+})

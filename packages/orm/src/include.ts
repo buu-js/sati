@@ -1,6 +1,7 @@
-import type { Kysely, SelectQueryBuilder } from "kysely"
+import type { SelectQueryBuilder } from "kysely"
 import { applyWhere } from "./where"
-import type { OrmSchema } from "./types"
+import { SOFT_DELETE_COLUMN } from "./types"
+import type { ModelCtx } from "./types"
 
 // shortcut: internal runtime is loosely typed (`any`); shape correctness is
 // enforced by the typed `SelectArg` / `IncludeArg` at the public boundary.
@@ -39,18 +40,17 @@ export function applyOrderBy(qb: any, orderBy: unknown): any {
   return qb
 }
 
-function relationNames(schema: OrmSchema, table: string): Set<string> {
-  const relations = schema[table]?.relations
+function relationNames(ctx: ModelCtx): Set<string> {
+  const relations = ctx.schema[ctx.table]?.relations
   return relations ? new Set(Object.keys(relations)) : new Set()
 }
 
 function requestedRelations(
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   select?: AnySelect,
   include?: AnyInclude
 ): string[] {
-  const rels = relationNames(schema, table)
+  const rels = relationNames(ctx)
   const out: string[] = []
   for (const name of rels) {
     if (
@@ -63,51 +63,48 @@ function requestedRelations(
   return out
 }
 
-function scalarColumns(schema: OrmSchema, table: string, select?: AnySelect): string[] {
+function scalarColumns(ctx: ModelCtx, select?: AnySelect): string[] {
   if (!select) return []
-  const rels = relationNames(schema, table)
+  const rels = relationNames(ctx)
   return Object.keys(select).filter((k) => select[k] === true && !rels.has(k))
 }
 
 // columns the SQL must return so the final shape (and any included relation)
 // can be assembled: requested scalars plus the parent keys of included relations
 function requiredColumns(
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   select?: AnySelect,
   include?: AnyInclude
 ): string[] | undefined {
   if (!select || Object.keys(select).length === 0) return undefined
-  const cols = new Set(scalarColumns(schema, table, select))
-  for (const name of requestedRelations(schema, table, select, include)) {
-    const rel = schema[table].relations![name]
+  const cols = new Set(scalarColumns(ctx, select))
+  for (const name of requestedRelations(ctx, select, include)) {
+    const rel = ctx.schema[ctx.table].relations![name]
     cols.add(rel.from)
   }
   return [...cols]
 }
 
 function shapeRow(
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   row: RowRecord,
   select?: AnySelect
 ): RowRecord {
   if (!select) return row
   const out: RowRecord = {}
-  for (const col of scalarColumns(schema, table, select)) out[col] = row[col]
-  for (const name of relationNames(schema, table)) {
+  for (const col of scalarColumns(ctx, select)) out[col] = row[col]
+  for (const name of relationNames(ctx)) {
     if (row[name] !== undefined) out[name] = row[name]
   }
   return out
 }
 
 function shapeRows(
-  schema: OrmSchema,
-  table: string,
+  ctx: ModelCtx,
   rows: RowRecord[],
   select?: AnySelect
 ): RowRecord[] {
-  return rows.map((row) => shapeRow(schema, table, row, select))
+  return rows.map((row) => shapeRow(ctx, row, select))
 }
 
 function groupByKey(rows: RowRecord[], key: string): Map<unknown, RowRecord[]> {
@@ -121,20 +118,23 @@ function groupByKey(rows: RowRecord[], key: string): Map<unknown, RowRecord[]> {
   return map
 }
 
-async function attachRelations(
-  db: Kysely<any>,
-  schema: OrmSchema,
-  table: string,
-  rows: RowRecord[],
-  select?: AnySelect,
-  include?: AnyInclude,
-  softDelete?: string,
+interface RelationSelection {
+  select?: AnySelect
+  include?: AnyInclude
   includeDeleted?: boolean
+}
+
+async function attachRelations(
+  ctx: ModelCtx,
+  rows: RowRecord[],
+  selection: RelationSelection
 ): Promise<void> {
+  const { db, schema, table, softDelete } = ctx
+  const { select, include, includeDeleted } = selection
   const relations = schema[table]?.relations
   if (!relations) return
 
-  for (const name of requestedRelations(schema, table, select, include)) {
+  for (const name of requestedRelations(ctx, select, include)) {
     const rel = relations[name]
     const arg = (
       select && select[name] !== undefined ? select[name] : include && include[name]
@@ -143,6 +143,7 @@ async function attachRelations(
     const childInc = arg === true || arg === undefined ? undefined : arg.include
     const childWhere = arg === true || arg === undefined ? undefined : arg.where
     const childOrderBy = arg === true || arg === undefined ? undefined : arg.orderBy
+    const childCtx = { ...ctx, table: rel.table }
 
     const keys = [
       ...new Set(
@@ -154,36 +155,26 @@ async function attachRelations(
       continue
     }
 
-    const childCols = requiredColumns(schema, rel.table, childSel, childInc)
+    const childCols = requiredColumns(childCtx, childSel, childInc)
     // the FK column (rel.to) is needed to group children back to parents
     const cols = childCols ? Array.from(new Set([...childCols, rel.to])) : undefined
     let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(rel.table)
     qb = cols ? qb.select(cols) : qb.selectAll()
     qb = qb.where(rel.to, "in", keys)
-    if (childWhere) qb = applyWhere(qb, childWhere as never, schema, rel.table)
+    if (childWhere) qb = applyWhere(qb, childWhere as never, childCtx)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
-    if (softDelete && !includeDeleted) qb = qb.where(softDelete, "is", null)
+    if (softDelete && !includeDeleted) qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
     const children: RowRecord[] = await qb.execute()
 
-    await attachRelations(
-      db,
-      schema,
-      rel.table,
-      children,
-      childSel,
-      childInc,
-      softDelete,
+    await attachRelations(childCtx, children, {
+      select: childSel,
+      include: childInc,
       includeDeleted
-    )
+    })
 
     const byKey = groupByKey(children, rel.to)
     for (const row of rows) {
-      const matches = shapeRows(
-        schema,
-        rel.table,
-        byKey.get(row[rel.from]) ?? [],
-        childSel
-      )
+      const matches = shapeRows(childCtx, byKey.get(row[rel.from]) ?? [], childSel)
       row[name] = rel.type === "many" ? matches : (matches[0] ?? null)
     }
   }
@@ -231,12 +222,10 @@ function applyCursor(qb: any, cursor: unknown, orderBy: unknown): any {
 }
 
 export async function loadRows(
-  db: Kysely<any>,
-  schema: OrmSchema,
-  table: string,
-  options: LoadOptions,
-  softDelete?: string
+  ctx: ModelCtx,
+  options: LoadOptions
 ): Promise<RowRecord[]> {
+  const { db, softDelete } = ctx
   const {
     select,
     include,
@@ -249,12 +238,12 @@ export async function loadRows(
     offset
   } = options
   const effectiveSelect = select ?? distinctAsSelect(distinct)
-  const cols = requiredColumns(schema, table, effectiveSelect, include)
+  const cols = requiredColumns(ctx, effectiveSelect, include)
 
-  let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(table)
+  let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(ctx.table)
   qb = cols ? qb.select(cols) : qb.selectAll()
-  qb = applyWhere(qb, where as never, schema, table)
-  if (softDelete && !includeDeleted) qb = qb.where(softDelete, "is", null)
+  qb = applyWhere(qb, where as never, ctx)
+  if (softDelete && !includeDeleted) qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
   if (cursor) qb = applyCursor(qb, cursor, orderBy)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (distinct) qb = qb.distinct()
@@ -262,15 +251,6 @@ export async function loadRows(
   if (offset !== undefined) qb = qb.offset(offset)
 
   const rows: RowRecord[] = await qb.execute()
-  await attachRelations(
-    db,
-    schema,
-    table,
-    rows,
-    effectiveSelect,
-    include,
-    softDelete,
-    includeDeleted
-  )
-  return shapeRows(schema, table, rows, effectiveSelect)
+  await attachRelations(ctx, rows, { select: effectiveSelect, include, includeDeleted })
+  return shapeRows(ctx, rows, effectiveSelect)
 }

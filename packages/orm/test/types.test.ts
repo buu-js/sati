@@ -1,8 +1,12 @@
 import { z } from "zod"
 import { expect, it } from "vitest"
 import {
+  combine,
   createZodSchema,
-  defineSchema,
+  relations,
+  defineTable,
+  many,
+  one,
   type AggregateArgs,
   type AggregateResult,
   type CreateInput,
@@ -15,30 +19,37 @@ import {
   type WhereArg
 } from "../src"
 
-const schema = defineSchema({
-  user: {
-    columns: { id: z.number().int(), name: z.string() },
-    defaults: ["id"],
-    relations: {
-      posts: { table: "post", type: "many", from: "id", to: "userId" },
-      profile: { table: "profile", type: "one", from: "id", to: "userId" }
-    }
-  },
-  post: {
-    columns: { id: z.number().int(), userId: z.number().int(), title: z.string() },
-    defaults: ["id"],
-    relations: {
-      comments: { table: "comment", type: "many", from: "id", to: "postId" }
-    }
-  },
-  profile: {
-    columns: { id: z.number().int(), userId: z.number().int(), email: z.string() },
-    defaults: ["id"]
-  },
-  comment: {
-    columns: { id: z.number().int(), postId: z.number().int(), body: z.string() },
-    defaults: ["id"]
-  }
+const user = defineTable({
+  columns: { id: z.number().int(), name: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const post = defineTable({
+  columns: { id: z.number().int(), userId: z.number().int(), title: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const profile = defineTable({
+  columns: { id: z.number().int(), userId: z.number().int(), email: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const comment = defineTable({
+  columns: { id: z.number().int(), postId: z.number().int(), body: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+
+const schema = combine({
+  user: relations(user, {
+    posts: many(post, { from: "id", to: "userId" }),
+    profile: one(profile, { from: "id", to: "userId" })
+  }),
+  post: relations(post, {
+    comments: many(comment, { from: "id", to: "postId" })
+  }),
+  profile,
+  comment
 })
 
 type DB = InferDatabase<typeof schema>
@@ -357,11 +368,12 @@ it("nested create input types relation children", () => {
 })
 
 it("array columns accept has/hasEvery/hasSome", () => {
-  const arrSchema = defineSchema({
-    post: {
+  const arrSchema = combine({
+    post: defineTable({
       columns: { id: z.number().int(), tags: z.array(z.string()) },
-      defaults: ["id"]
-    }
+      defaults: ["id"],
+      softDelete: false
+    })
   })
   type W = FindManyArgs<typeof arrSchema, "post">["where"]
   const ok: W = { tags: { has: "a", hasEvery: ["a", "b"], hasSome: ["a"] } }

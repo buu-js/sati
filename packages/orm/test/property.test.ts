@@ -3,7 +3,7 @@ import { Kysely, PostgresDialect } from "kysely"
 import { newDb } from "pg-mem"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
-import { createOrm, defineSchema } from "../src"
+import { combine, createOrm, defineTable } from "../src"
 
 // ---------------------------------------------------------------------------
 // Property tests encoding the invariants from the ORM bug-fix history:
@@ -32,8 +32,8 @@ async function makeDb(rows: UserRow[]) {
   return db
 }
 
-const schema = defineSchema({
-  user: { columns: { id: z.number().int(), name: z.string() } }
+const schema = combine({
+  user: defineTable({ columns: { id: z.number().int(), name: z.string() }, softDelete: false })
 })
 
 // ASCII-only so SQL LIKE and pg-mem text ordering match JS semantics exactly.
@@ -137,8 +137,8 @@ describe("array cast derives from zod column type", () => {
       }
     })
     const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
-    const s = defineSchema({
-      item: { columns: { id: z.number().int(), col: column } }
+    const s = combine({
+      item: defineTable({ columns: { id: z.number().int(), col: column }, softDelete: false })
     })
     await db.schema
       .createTable("item")
@@ -155,6 +155,7 @@ describe("array cast derives from zod column type", () => {
 
   const cases: Array<[z.ZodTypeAny, string]> = [
     [z.array(z.number()), "numeric[]"],
+    [z.array(z.number().int()), "integer[]"],
     [z.array(z.boolean()), "boolean[]"],
     [z.array(z.date()), "timestamptz[]"],
     [z.array(z.string()), "text[]"],
@@ -185,8 +186,8 @@ describe("atomic arithmetic via bound params", () => {
       }
     })
     const db = new Kysely<any>({ dialect: new PostgresDialect({ pool }) })
-    const s = defineSchema({
-      item: { columns: { id: z.number().int(), n: z.number() } }
+    const s = combine({
+      item: defineTable({ columns: { id: z.number().int(), n: z.number() }, softDelete: false })
     })
     await db.schema
       .createTable("item")

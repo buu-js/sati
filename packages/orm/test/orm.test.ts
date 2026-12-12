@@ -2,32 +2,39 @@ import { Kysely, PostgresDialect } from "kysely"
 import { newDb } from "pg-mem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
-import { createOrm, defineSchema } from "../src"
+import { combine, createOrm, relations, defineTable, many, one } from "../src"
 
-const schema = defineSchema({
-  user: {
-    columns: { id: z.number().int(), name: z.string() },
-    defaults: ["id"],
-    relations: {
-      posts: { table: "post", type: "many", from: "id", to: "user_id" },
-      profile: { table: "profile", type: "one", from: "id", to: "user_id" }
-    }
-  },
-  post: {
-    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-    defaults: ["id"],
-    relations: {
-      comments: { table: "comment", type: "many", from: "id", to: "post_id" }
-    }
-  },
-  profile: {
-    columns: { id: z.number().int(), user_id: z.number().int(), email: z.string() },
-    defaults: ["id"]
-  },
-  comment: {
-    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
-    defaults: ["id"]
-  }
+const user = defineTable({
+  columns: { id: z.number().int(), name: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const post = defineTable({
+  columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const profile = defineTable({
+  columns: { id: z.number().int(), user_id: z.number().int(), email: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const comment = defineTable({
+  columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+
+const schema = combine({
+  user: relations(user, {
+    posts: many(post, { from: "id", to: "user_id" }),
+    profile: one(profile, { from: "id", to: "user_id" })
+  }),
+  post: relations(post, {
+    comments: many(comment, { from: "id", to: "post_id" })
+  }),
+  profile,
+  comment
 })
 
 let orm: ReturnType<typeof createOrm<typeof schema>>
@@ -257,29 +264,19 @@ describe("write methods", () => {
 })
 
 describe("soft delete", () => {
-  const softSchema = defineSchema(
-    {
-      user: {
-        columns: {
-          id: z.number().int(),
-          name: z.string(),
-          deleted_at: z.string().nullable()
-        },
-        defaults: ["id", "deleted_at"],
-        relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-      },
-      post: {
-        columns: {
-          id: z.number().int(),
-          user_id: z.number().int(),
-          title: z.string(),
-          deleted_at: z.string().nullable()
-        },
-        defaults: ["id", "deleted_at"]
-      }
-    },
-    { softDelete: "deleted_at" }
-  )
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"]
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"]
+  })
+
+  const softSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post
+  })
 
   let softOrm: ReturnType<typeof createOrm<typeof softSchema>>
 
@@ -292,14 +289,14 @@ describe("soft delete", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deleted_at", "timestamptz")
+      .addColumn("deletedAt", "timestamptz")
       .execute()
     await db.schema
       .createTable("post")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("user_id", "integer")
       .addColumn("title", "text")
-      .addColumn("deleted_at", "timestamptz")
+      .addColumn("deletedAt", "timestamptz")
       .execute()
 
     softOrm = createOrm(db, softSchema)
@@ -307,11 +304,11 @@ describe("soft delete", () => {
 
   it("remove soft-deletes and hides the row from reads", async () => {
     const created = await softOrm.user.create({ data: { name: "ghost" } })
-    expect(created.deleted_at).toBeNull()
+    expect(created.deletedAt).toBeNull()
 
     const removed = await softOrm.user.remove({ where: { id: created.id } })
     expect(removed).toHaveLength(1)
-    expect(removed[0].deleted_at).not.toBeNull()
+    expect(removed[0].deletedAt).not.toBeNull()
 
     expect(await softOrm.user.findOne({ where: { id: created.id } })).toBeNull()
     expect(await softOrm.user.findMany()).toHaveLength(0)
@@ -324,7 +321,7 @@ describe("soft delete", () => {
 
     const restored = await softOrm.user.restore({ where: { id: created.id } })
     expect(restored).toHaveLength(1)
-    expect(restored[0].deleted_at).toBeNull()
+    expect(restored[0].deletedAt).toBeNull()
     expect(await softOrm.user.findOne({ where: { id: created.id } })).not.toBeNull()
   })
 
@@ -391,23 +388,26 @@ describe("relation-level where", () => {
 })
 
 describe("orderBy and count", () => {
-  const sortSchema = defineSchema({
-    user: {
-      columns: { id: z.number().int(), name: z.string() },
-      defaults: ["id"],
-      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-    },
-    post: {
-      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-      defaults: ["id"],
-      relations: {
-        comments: { table: "comment", type: "many", from: "id", to: "post_id" }
-      }
-    },
-    comment: {
-      columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
-      defaults: ["id"]
-    }
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const comment = defineTable({
+    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+
+  const sortSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post: relations(post, { comments: many(comment, { from: "id", to: "post_id" }) }),
+    comment
   })
 
   let so: ReturnType<typeof createOrm<typeof sortSchema>>
@@ -497,15 +497,16 @@ describe("orderBy and count", () => {
 })
 
 describe("aggregate", () => {
-  const aggSchema = defineSchema({
-    post: {
+  const aggSchema = combine({
+    post: defineTable({
       columns: {
         id: z.number().int(),
         user_id: z.number().int(),
         views: z.number().int()
       },
-      defaults: ["id"]
-    }
+      defaults: ["id"],
+      softDelete: false
+    })
   })
 
   let ao: ReturnType<typeof createOrm<typeof aggSchema>>
@@ -579,16 +580,17 @@ describe("aggregate", () => {
 })
 
 describe("upsert and atomic updates", () => {
-  const upSchema = defineSchema({
-    user: {
+  const upSchema = combine({
+    user: defineTable({
       columns: {
         id: z.number().int(),
         email: z.string(),
         name: z.string(),
         views: z.number().int()
       },
-      defaults: ["id"]
-    }
+      defaults: ["id"],
+      softDelete: false
+    })
   })
 
   let uo: ReturnType<typeof createOrm<typeof upSchema>>
@@ -645,16 +647,20 @@ describe("upsert and atomic updates", () => {
 })
 
 describe("relation filters (some/every/none)", () => {
-  const relSchema = defineSchema({
-    user: {
-      columns: { id: z.number().int(), name: z.string() },
-      defaults: ["id"],
-      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-    },
-    post: {
-      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-      defaults: ["id"]
-    }
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+
+  const relSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post
   })
 
   it("generates an EXISTS subquery for some and a NOT EXISTS for none/every", async () => {
@@ -727,11 +733,12 @@ describe("relation filters (some/every/none)", () => {
 })
 
 describe("distinct and cursor", () => {
-  const dcSchema = defineSchema({
-    user: {
+  const dcSchema = combine({
+    user: defineTable({
       columns: { id: z.number().int(), name: z.string(), team: z.string() },
-      defaults: ["id"]
-    }
+      defaults: ["id"],
+      softDelete: false
+    })
   })
 
   let dc: ReturnType<typeof createOrm<typeof dcSchema>>
@@ -789,19 +796,12 @@ describe("distinct and cursor", () => {
 })
 
 describe("includeDeleted", () => {
-  const softSchema = defineSchema(
-    {
-      user: {
-        columns: {
-          id: z.number().int(),
-          name: z.string(),
-          deleted_at: z.string().nullable()
-        },
-        defaults: ["id", "deleted_at"]
-      }
-    },
-    { softDelete: "deleted_at" }
-  )
+  const softSchema = combine({
+    user: defineTable({
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"]
+    })
+  })
 
   let so: ReturnType<typeof createOrm<typeof softSchema>>
 
@@ -813,7 +813,7 @@ describe("includeDeleted", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deleted_at", "timestamptz")
+      .addColumn("deletedAt", "timestamptz")
       .execute()
     await db
       .insertInto("user")
@@ -839,23 +839,26 @@ describe("includeDeleted", () => {
 })
 
 describe("nested writes", () => {
-  const nsSchema = defineSchema({
-    user: {
-      columns: { id: z.number().int(), name: z.string() },
-      defaults: ["id"],
-      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-    },
-    post: {
-      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-      defaults: ["id"],
-      relations: {
-        comments: { table: "comment", type: "many", from: "id", to: "post_id" }
-      }
-    },
-    comment: {
-      columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
-      defaults: ["id"]
-    }
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const comment = defineTable({
+    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+
+  const nsSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post: relations(post, { comments: many(comment, { from: "id", to: "post_id" }) }),
+    comment
   })
 
   let no: ReturnType<typeof createOrm<typeof nsSchema>>
@@ -930,16 +933,20 @@ describe("nested writes", () => {
 // test/pg.smoke.test.ts; pg-mem cannot create text[] columns.
 
 describe("nested connect and createMany", () => {
-  const csSchema = defineSchema({
-    user: {
-      columns: { id: z.number().int(), name: z.string() },
-      defaults: ["id"],
-      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-    },
-    post: {
-      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-      defaults: ["id"]
-    }
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+
+  const csSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post
   })
 
   let co: ReturnType<typeof createOrm<typeof csSchema>>
@@ -997,16 +1004,20 @@ describe("nested connect and createMany", () => {
 })
 
 describe("nested disconnect", () => {
-  const dsSchema = defineSchema({
-    user: {
-      columns: { id: z.number().int(), name: z.string() },
-      defaults: ["id"],
-      relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
-    },
-    post: {
-      columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
-      defaults: ["id"]
-    }
+  const user = defineTable({
+    columns: { id: z.number().int(), name: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+  const post = defineTable({
+    columns: { id: z.number().int(), user_id: z.number().int(), title: z.string() },
+    defaults: ["id"],
+    softDelete: false
+  })
+
+  const dsSchema = combine({
+    user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+    post
   })
 
   let do_: ReturnType<typeof createOrm<typeof dsSchema>>
@@ -1078,19 +1089,12 @@ describe("nested disconnect", () => {
 })
 
 describe("aggregate and groupBy includeDeleted", () => {
-  const aggSchema = defineSchema(
-    {
-      user: {
-        columns: {
-          id: z.number().int(),
-          name: z.string(),
-          deleted_at: z.string().nullable()
-        },
-        defaults: ["id", "deleted_at"]
-      }
-    },
-    { softDelete: "deleted_at" }
-  )
+  const aggSchema = combine({
+    user: defineTable({
+      columns: { id: z.number().int(), name: z.string() },
+      defaults: ["id"]
+    })
+  })
 
   let ao: ReturnType<typeof createOrm<typeof aggSchema>>
 
@@ -1102,7 +1106,7 @@ describe("aggregate and groupBy includeDeleted", () => {
       .createTable("user")
       .addColumn("id", "serial", (c) => c.primaryKey())
       .addColumn("name", "text")
-      .addColumn("deleted_at", "timestamptz")
+      .addColumn("deletedAt", "timestamptz")
       .execute()
     await db
       .insertInto("user")

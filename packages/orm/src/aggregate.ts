@@ -1,5 +1,8 @@
 import type { Kysely } from "kysely"
-import type { AggregateArgs, GroupByArgs } from "./types"
+import { applyOrderBy } from "./include"
+import { applyWhere } from "./where"
+import { SOFT_DELETE_COLUMN } from "./types"
+import type { AggregateArgs, GroupByArgs, ModelCtx } from "./types"
 
 type RowRecord = Record<string, unknown>
 
@@ -64,37 +67,32 @@ function buildAggregate(
 }
 
 export async function runAggregate(
-  db: Kysely<any>,
-  table: string,
-  args: AggregateArgs<never, never>,
-  applyWhere: (qb: any, where: unknown) => any,
-  filterActive: (qb: any) => any
+  ctx: ModelCtx,
+  args: AggregateArgs<never, never>
 ): Promise<Record<string, unknown>> {
-  const { selects, shape } = buildAggregate(db, args)
-  let qb: any = db.selectFrom(table)
+  const { selects, shape } = buildAggregate(ctx.db, args)
+  let qb: any = ctx.db.selectFrom(ctx.table)
   qb = qb.select(selects)
-  qb = applyWhere(qb, args.where ?? {})
-  qb = filterActive(qb)
+  qb = applyWhere(qb, args.where ?? {}, ctx)
+  if (ctx.softDelete && !args.includeDeleted)
+    qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
   const row = await qb.executeTakeFirst()
   return shape(row)
 }
 
 export async function runGroupBy(
-  db: Kysely<any>,
-  table: string,
-  args: GroupByArgs<never, never>,
-  applyWhere: (qb: any, where: unknown) => any,
-  filterActive: (qb: any) => any,
-  applyOrderBy: (qb: any, orderBy: unknown) => any
+  ctx: ModelCtx,
+  args: GroupByArgs<never, never>
 ): Promise<Array<Record<string, unknown>>> {
-  const { selects, shape } = buildAggregate(db, args)
+  const { selects, shape } = buildAggregate(ctx.db, args)
   const by = (Array.isArray(args.by) ? args.by : [args.by]) as string[]
 
-  let qb: any = db.selectFrom(table)
+  let qb: any = ctx.db.selectFrom(ctx.table)
   qb = qb.select([...by, ...selects])
   qb = qb.groupBy(by)
-  qb = applyWhere(qb, args.where ?? {})
-  qb = filterActive(qb)
+  qb = applyWhere(qb, args.where ?? {}, ctx)
+  if (ctx.softDelete && !args.includeDeleted)
+    qb = qb.where(SOFT_DELETE_COLUMN, "is", null)
   if (args.orderBy) qb = applyOrderBy(qb, args.orderBy)
 
   const rows: RowRecord[] = await qb.execute()

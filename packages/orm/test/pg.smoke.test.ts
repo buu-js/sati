@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
-import { createMigrator, createOrm, defineSchema } from "../src"
+import { combine, createMigrator, createOrm, relations, defineTable, many } from "../src"
 
 // Real Postgres smoke test. Set SMOKE_PG_URL to run; otherwise the suite skips.
 const url = process.env.SMOKE_PG_URL
@@ -13,28 +13,33 @@ const url = process.env.SMOKE_PG_URL
 let pool: pg.Pool | undefined
 let db: Kysely<any>
 
-const schema = defineSchema({
-  user: {
-    columns: { id: z.number().int(), name: z.string() },
-    defaults: ["id"],
-    relations: { posts: { table: "post", type: "many", from: "id", to: "user_id" } }
+const user = defineTable({
+  columns: { id: z.number().int(), name: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+const post = defineTable({
+  columns: {
+    id: z.number().int(),
+    user_id: z.number().int(),
+    title: z.string(),
+    tags: z.array(z.string())
   },
-  post: {
-    columns: {
-      id: z.number().int(),
-      user_id: z.number().int(),
-      title: z.string(),
-      tags: z.array(z.string())
-    },
-    defaults: ["id"],
-    relations: {
-      comments: { table: "comment", type: "many", from: "id", to: "post_id" }
-    }
-  },
-  comment: {
-    columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
-    defaults: ["id"]
-  }
+  defaults: ["id"],
+  softDelete: false
+})
+const comment = defineTable({
+  columns: { id: z.number().int(), post_id: z.number().int(), body: z.string() },
+  defaults: ["id"],
+  softDelete: false
+})
+
+const schema = combine({
+  user: relations(user, { posts: many(post, { from: "id", to: "user_id" }) }),
+  post: relations(post, {
+    comments: many(comment, { from: "id", to: "post_id" })
+  }),
+  comment
 })
 
 describe.skipIf(!url)("postgres smoke", () => {
@@ -148,8 +153,12 @@ describe.skipIf(!url)("postgres smoke", () => {
       ])
       .execute()
 
-    const likeSchema = defineSchema({
-      like_test: { columns: { id: z.number().int(), name: z.string() }, defaults: ["id"] }
+    const likeSchema = combine({
+      like_test: defineTable({
+        columns: { id: z.number().int(), name: z.string() },
+        defaults: ["id"],
+        softDelete: false
+      })
     })
     const orm = createOrm(db, likeSchema)
 
@@ -213,11 +222,12 @@ describe.skipIf(!url)("postgres smoke", () => {
       ])
       .execute()
 
-    const docSchema = defineSchema({
-      doc: {
+    const docSchema = combine({
+      doc: defineTable({
         columns: { id: z.number().int(), refs: z.array(z.uuid()) },
-        defaults: ["id"]
-      }
+        defaults: ["id"],
+        softDelete: false
+      })
     })
     const orm = createOrm(db, docSchema)
     const rows = await orm.doc.findMany({
@@ -247,11 +257,12 @@ describe.skipIf(!url)("postgres smoke", () => {
       .values([{ props: [{ k: "a" }, { k: "b" }] }, { props: [{ k: "c" }] }])
       .execute()
 
-    const metaSchema = defineSchema({
-      meta: {
+    const metaSchema = combine({
+      meta: defineTable({
         columns: { id: z.number().int(), props: z.array(z.object({ k: z.string() })) },
-        defaults: ["id"]
-      }
+        defaults: ["id"],
+        softDelete: false
+      })
     })
     const orm = createOrm(db, metaSchema)
     const rows = await orm.meta.findMany({
