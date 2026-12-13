@@ -1,11 +1,8 @@
 import { Kysely, PostgresDialect, sql } from "kysely"
 import pg from "pg"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import path from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, createMigrator, createOrm, relations, defineTable, many } from "../src"
+import { combine, createOrm, relations, defineTable, many } from "../src"
 
 // Real Postgres smoke test. Set SMOKE_PG_URL to run; otherwise the suite skips.
 const url = process.env.SMOKE_PG_URL
@@ -271,43 +268,6 @@ describe.skipIf(!url)("postgres smoke", () => {
     expect(rows).toHaveLength(1)
 
     await db.schema.dropTable("meta").execute()
-  })
-
-  it("createMigrator applies migrations from a folder", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "sati-mig-"))
-    try {
-      await writeFile(
-        path.join(dir, "001_create_tbl.mjs"),
-        `export async function up(db) {
-  await db.schema.createTable("mig_test").addColumn("id", "serial", (c) => c.primaryKey()).execute()
-}
-export async function down(db) {
-  await db.schema.dropTable("mig_test").execute()
-}
-`
-      )
-      const migrator = createMigrator(db, dir)
-      const { error, results } = await migrator.migrateToLatest()
-      expect(error).toBeUndefined()
-      expect(
-        results?.some(
-          (r) => r.migrationName === "001_create_tbl" && r.status === "Success"
-        )
-      ).toBe(true)
-
-      const exists = await db
-        .selectFrom("kysely_migration")
-        .select("name")
-        .where("name", "=", "001_create_tbl")
-        .executeTakeFirst()
-      expect(exists).toBeTruthy()
-
-      await db.schema.dropTable("mig_test").execute()
-      await db.schema.dropTable("kysely_migration").execute()
-      await db.schema.dropTable("kysely_migration_lock").execute()
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
   })
 
   it("atomic updates via bound params", async () => {

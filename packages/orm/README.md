@@ -286,29 +286,24 @@ The result is one entry per query; its shape is engine-specific (`D1Result` on D
 
 ## Migrations
 
-Migrations are Kysely's own `Migrator` under the hood. `createMigrator(db, folder)` wires it to a folder of migration files, each exporting `{ up(db), down?(db) }`. Run `.migrateToLatest()`, `.migrateUp()`, `.migrateDown()`, or `.migrateTo(name)`. Results come back as a `MigrationResultSet` (never throws); applied migrations are tracked in `kysely_migration`.
+`sati-orm` writes plain `.sql` migration files, one per schema change, plus a JSON snapshot beside each. `nextMigrationFile` diffs the current schema against the snapshot and returns the next file (or `null` when nothing changed); `writeMigrationFile` writes the `.sql` and its snapshot. Any tool that reads ordered `.sql` files and splits on `;` applies them (wrangler d1, node-pg-migrate, a CI step). No drizzle-kit `meta/` files, no `--> statement-breakpoint`.
 
 ```ts
-import { createMigrator } from "@buujs/sati-orm"
+import { combine, defineTable, nextMigrationFile, writeMigrationFile } from "@buujs/sati-orm"
+import { z } from "zod"
 
-const migrator = createMigrator(db, "./migrations")
-const { error, results } = await migrator.migrateToLatest()
-if (error) throw error
+const user = defineTable({
+  columns: { id: z.number().int(), email: z.string() },
+  columnsMeta: { id: { primaryKey: true } },
+  softDelete: false
+})
+const schema = combine({ user })
+
+const next = await nextMigrationFile("./migrations", schema, { dialect: "sqlite" })
+if (next) await writeMigrationFile("./migrations", next) // 0000_sqlite.sql + .json
 ```
 
-For TypeScript migration files, run your process with `tsx` or `ts-node`. A migration file looks like:
-
-```ts
-export async function up(db) {
-  await db.schema
-    .createTable("user")
-    .addColumn("id", "serial", (c) => c.primaryKey())
-    .execute()
-}
-export async function down(db) {
-  await db.schema.dropTable("user").execute()
-}
-```
+`readMigrationFolder(dir)` returns the ordered `.sql` names and the latest snapshot, so a generation step can diff against what is already on disk.
 
 ## Generate SQL from the schema
 
