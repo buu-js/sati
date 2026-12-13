@@ -566,6 +566,20 @@ export function diffSql(
   return statements.map((s) => `${s};`).join("\n\n")
 }
 
+/**
+ * Splits a `diffSql`/`generateSql` string into ordered statements.
+ *
+ * `diffSql` joins statements with `;`. Wrangler and the Cloudflare test
+ * harness split migration files the same way, so this is the shared bridge
+ * between sati-orm's dialect-correct SQL and any `.sql`-based apply step.
+ */
+export function splitStatements(sql: string): string[] {
+  return sql
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+}
+
 /** Name of the meta table `push` uses to journal the applied snapshot. */
 const SNAPSHOT_TABLE = "_sati_schema"
 
@@ -604,10 +618,7 @@ export async function push<const S extends OrmSchema>(
   const next = schemaSnapshot(schema, options)
 
   const sqlString = diffSql(prev, next, options)
-  const statements = sqlString
-    .split(";")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
+  const statements = splitStatements(sqlString)
 
   for (const stmt of statements) {
     await sql.raw(stmt).execute(db)
