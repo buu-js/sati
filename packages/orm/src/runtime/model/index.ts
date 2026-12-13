@@ -1,9 +1,10 @@
 import { sql } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
-import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "../../naming"
-import { SOFT_DELETE_COLUMN } from "../../types"
+import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "../../column"
+import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
 import { applyWhere } from "./where"
+import type { ModelCtx, OrmSchema, TableName } from "../../schema"
 import type {
   AggregateArgs,
   AggregateResult,
@@ -15,9 +16,6 @@ import type {
   GroupByArgs,
   GroupByResult,
   Model,
-  ModelCtx,
-  OrmSchema,
-  TableName,
   UpdateArgs,
   UpsertArgs
 } from "../../types"

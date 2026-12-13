@@ -1,8 +1,8 @@
 import type { SelectQueryBuilder } from "kysely"
-import { toSnakeCase, deserializeRowFull } from "../../naming"
+import { toSnakeCase, deserializeRowFull } from "../../column"
 import { applyWhere } from "./where"
-import { SOFT_DELETE_COLUMN } from "../../types"
-import type { ModelCtx } from "../../types"
+import { SOFT_DELETE_COLUMN } from "../../schema"
+import type { ModelCtx } from "../../schema"
 
 // shortcut: internal runtime is loosely typed (`any`); shape correctness is
 // enforced by the typed `SelectArg` / `IncludeArg` at the public boundary.

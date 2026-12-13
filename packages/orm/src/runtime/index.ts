@@ -1,14 +1,8 @@
 import type { Compilable, Kysely } from "kysely"
 import { createModel } from "./model"
 import { createZodSchema } from "./zod"
-import type {
-  D1Binding,
-  InferDatabase,
-  OrmSchema,
-  OrmWithModels,
-  SqlDialect,
-  TableName
-} from "../types"
+import type { InferDatabase, OrmSchema, SqlDialect, TableName } from "../schema"
+import type { D1Binding, OrmWithModels } from "../types"
 
 export interface CreateOrmOptions {
   /** SQL dialect the runtime targets; gates Postgres-only array operators. Defaults to "postgres". */
