@@ -1,9 +1,9 @@
 import type { Kysely } from "kysely"
 import { applyOrderBy } from "./include"
 import { applyWhere } from "./where"
-import { toSnakeCase } from "../naming"
-import { SOFT_DELETE_COLUMN } from "../types"
-import type { AggregateArgs, GroupByArgs, ModelCtx } from "../types"
+import { toSnakeCase } from "../../naming"
+import { SOFT_DELETE_COLUMN } from "../../types"
+import type { AggregateArgs, GroupByArgs, ModelCtx } from "../../types"
 
 type RowRecord = Record<string, unknown>
 

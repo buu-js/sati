@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { OrmSchema, TableName, ZodOf } from "./types"
+import type { OrmSchema, TableName, ZodOf } from "../types"
 
 export function createZodSchema<const S extends OrmSchema>(schema: S): ZodOf<S> {
   const out: Record<string, z.ZodTypeAny> = {}

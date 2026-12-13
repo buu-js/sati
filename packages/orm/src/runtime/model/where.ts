@@ -1,8 +1,8 @@
 import { sql } from "kysely"
 import type { ExpressionBuilder } from "kysely"
-import { toSnakeCase, serializeValueForColumn } from "../naming"
-import { columnSqlType } from "../sqltype"
-import type { ModelCtx, WhereArg } from "../types"
+import { toSnakeCase, serializeValueForColumn } from "../../naming"
+import { columnSqlType } from "../../sqltype"
+import type { ModelCtx, WhereArg } from "../../types"
 
 const FILTER_OPS = new Set([
   "equals",

@@ -8,7 +8,7 @@ import type {
   OrmWithModels,
   SqlDialect,
   TableName
-} from "./types"
+} from "../types"
 
 export interface CreateOrmOptions {
   /** SQL dialect the runtime targets; gates Postgres-only array operators. Defaults to "postgres". */
