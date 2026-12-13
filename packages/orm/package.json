@@ -5,7 +5,8 @@
   "author": "Kasmanth",
   "repository": "github:buu-js/sati",
   "files": [
-    "dist"
+    "dist",
+    "docs"
   ],
   "type": "module",
   "main": "./dist/index.cjs",
@@ -40,6 +41,7 @@
     "@types/pg": "^8.11.0",
     "fast-check": "^4.11.0",
     "kysely": "^0.29.0",
+    "miniflare": "^4.20260730.0",
     "pg": "^8.13.0",
     "pg-mem": "^3.0.14",
     "zod": "^4.4.3"

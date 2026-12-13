@@ -105,8 +105,11 @@ SQLite has no native `date` or `boolean`. The ORM converts them transparently on
 
 - `Date` is stored as integer milliseconds since epoch, read back as `Date`.
 - `true` / `false` is stored as `1` / `0`, read back as booleans.
+- Arrays and `z.object()` / `z.record()` columns are stored as JSON text, encoded on write and parsed on read.
 
-You always work with `Date` and `boolean` in TypeScript. Postgres needs no conversion and stores natives directly.
+You always work with `Date`, `boolean`, arrays, and objects in TypeScript. Postgres needs no conversion and stores natives directly.
+
+Raw `orm.db` / Kysely queries bypass this mapping. Name physical (snake_case) columns and JSON-encode array values yourself there.
 
 ## Array operators per engine
 

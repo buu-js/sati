@@ -191,6 +191,9 @@ export function serializeValueForColumn(zodType: unknown, value: unknown): unkno
   const kind = zodInfo(zodType).kind
   if (kind === "date" && value instanceof Date) return value.getTime()
   if (kind === "boolean" && typeof value === "boolean") return value ? 1 : 0
+  // sqlite/d1 have no array or json column; both are JSON text.
+  if ((kind === "array" || kind === "json") && value !== null && value !== undefined)
+    return JSON.stringify(value)
   return value
 }
 
@@ -199,6 +202,13 @@ export function deserializeValueForColumn(zodType: unknown, value: unknown): unk
   const kind = zodInfo(zodType).kind
   if (kind === "date" && typeof value === "number") return new Date(value)
   if (kind === "boolean" && typeof value === "number") return value === 1
+  if ((kind === "array" || kind === "json") && typeof value === "string") {
+    try {
+      return JSON.parse(value)
+    } catch {
+      return value
+    }
+  }
   return value
 }
 

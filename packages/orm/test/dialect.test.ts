@@ -1,36 +1,8 @@
 import { Kysely, SqliteDialect } from "kysely"
-import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite"
 import { beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
 import { combine, createOrm, defineTable, type OrmWithModels } from "../src"
-
-// node:sqlite's StatementSync lacks the `reader` flag Kysely's SqliteDriver
-// uses to route reads vs writes. This shim infers it from the SQL.
-type SqliteStatement = {
-  reader: boolean
-  all(parameters: readonly unknown[]): unknown[]
-  run(parameters: readonly unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }
-  iterate(parameters: readonly unknown[]): IterableIterator<unknown>
-}
-
-function sqliteShim(path: string): { close(): void; prepare(sql: string): SqliteStatement } {
-  const db = new DatabaseSync(path)
-  return {
-    close: () => db.close(),
-    prepare: (sql: string): SqliteStatement => {
-      const stmt: StatementSync = db.prepare(sql)
-      const reader =
-        sql.trimStart().toLowerCase().startsWith("select") ||
-        /\breturning\b/i.test(sql)
-      return {
-        reader,
-        all: (params) => stmt.all(...(params as SQLInputValue[])),
-        run: (params) => stmt.run(...(params as SQLInputValue[])),
-        iterate: (params) => stmt.iterate(...(params as SQLInputValue[]))
-      }
-    }
-  }
-}
+import { sqliteShim } from "./sqlite-shim"
 
 // SQLite stores array columns as JSON text. The array operators must run via
 // json_each and return correct rows, not throw.
@@ -176,5 +148,22 @@ describe("sqlite array operators", () => {
       orderBy: { id: "asc" }
     })
     expect(rows).toEqual([{ id: 1 }, { id: 2 }])
+  })
+})
+
+describe("sqlite array columns", () => {
+  it("round-trips an array through create/findMany as JSON text", async () => {
+    const created = await orm.tag.create({ data: { names: ["x", "y"] } })
+    expect(created.names).toEqual(["x", "y"])
+
+    const raw = await db
+      .selectFrom("tag")
+      .select("names")
+      .where("id", "=", created.id)
+      .executeTakeFirstOrThrow()
+    expect(raw.names).toBe(JSON.stringify(["x", "y"]))
+
+    const found = await orm.tag.findOne({ where: { id: created.id } })
+    expect(found?.names).toEqual(["x", "y"])
   })
 })

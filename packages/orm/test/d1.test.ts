@@ -1,14 +1,14 @@
-import { Kysely, PostgresDialect } from "kysely"
-import { newDb } from "pg-mem"
+import { Kysely, SqliteDialect } from "kysely"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { combine, createOrm, relations, defineTable, many, type OrmWithModels } from "../src"
+import { sqliteShim } from "./sqlite-shim"
 
 // D1 is Cloudflare's SQLite: it has no interactive transactions. `dialect:
 // "d1"` compiles SQL like sqlite but skips `db.transaction()` in nested
 // `create` and the `transaction()` helper (D1 auto-commits each statement).
-// pg-mem stands in for the engine here; the dialect value drives the paths
-// under test.
+// Runs on node:sqlite, the same engine D1 uses, so column types and value
+// encoding are exercised for real.
 
 const user = defineTable({
   columns: { id: z.number().int(), name: z.string() },
@@ -30,18 +30,16 @@ let db: Kysely<any>
 let orm: OrmWithModels<typeof schema>
 
 beforeAll(async () => {
-  const mem = newDb()
-  const { Pool } = mem.adapters.createPg()
-  db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool() }) })
+  db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqliteShim(":memory:") }) })
 
   await db.schema
     .createTable("user")
-    .addColumn("id", "serial", (c) => c.primaryKey())
+    .addColumn("id", "integer", (c) => c.primaryKey())
     .addColumn("name", "text")
     .execute()
   await db.schema
     .createTable("post")
-    .addColumn("id", "serial", (c) => c.primaryKey())
+    .addColumn("id", "integer", (c) => c.primaryKey())
     .addColumn("user_id", "integer")
     .addColumn("title", "text")
     .execute()
