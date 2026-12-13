@@ -1,13 +1,13 @@
 import { sql } from "kysely"
 import type { Kysely } from "kysely"
-import { toSnakeCase } from "./naming"
-import { columnSqlType, zodInfo } from "./sqltype"
+import { toSnakeCase } from "../naming"
+import { columnSqlType, zodInfo } from "../sqltype"
 import type {
   ColumnMeta,
   OrmSchema,
   ReferentialAction,
   SqlDialect
-} from "./types"
+} from "../types"
 
 // ---------------------------------------------------------------------------
 // SQL generation from defineSchema (drizzle-kit-style DDL).

@@ -1,7 +1,7 @@
 import { sql } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
-import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "./naming"
-import { SOFT_DELETE_COLUMN } from "./types"
+import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "../naming"
+import { SOFT_DELETE_COLUMN } from "../types"
 import { loadRows } from "./include"
 import { applyWhere } from "./where"
 import type {
@@ -20,7 +20,7 @@ import type {
   TableName,
   UpdateArgs,
   UpsertArgs
-} from "./types"
+} from "../types"
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
 

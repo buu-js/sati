@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs"
 import path from "node:path"
-import type { OrmSchema } from "./types"
+import type { OrmSchema } from "../types"
 import { diffSql, schemaSnapshot, splitStatements, type GenerateSqlOptions, type SchemaSnapshot } from "./sql"
 
 // ---------------------------------------------------------------------------
