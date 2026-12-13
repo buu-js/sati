@@ -23,7 +23,7 @@ const user = defineTable({
   softDelete: false
 })
 
-describe("wrangler migration bridge", () => {
+describe("migration bridge", () => {
   it("writes a full create on an empty folder, then nothing when unchanged", async () => {
     const dir = await tempDir()
     const first = await nextMigrationFile(dir, combine({ user }), { dialect: "sqlite" })

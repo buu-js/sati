@@ -1,21 +1,23 @@
 import { promises as fs } from "node:fs"
 import path from "node:path"
+import { FileMigrationProvider, Migrator } from "kysely/migration"
+import type { Kysely } from "kysely"
 import type { OrmSchema } from "./types"
 import { diffSql, schemaSnapshot, splitStatements, type GenerateSqlOptions, type SchemaSnapshot } from "./sql"
 
 // ---------------------------------------------------------------------------
 // Plain `.sql` migration bridge (drizzle-kit replacement).
 //
-// Verified against wrangler 4.157 `d1 migrations apply`: it reads a folder of
-// ordered `.sql` files, splits each on `;` itself, and tracks what was applied
-// by file name in the `d1_migrations` table. It never reads drizzle-kit's
-// `meta/_journal.json` or `*_snapshot.json` and it ignores
+// Writes a folder of ordered `.sql` files, one per schema change, plus a JSON
+// snapshot beside each. A `.sql`-applying tool (wrangler d1, node-pg-migrate,
+// a CI step) reads the files in name order, splits each on `;`, and records
+// applied file names itself. None of them needs drizzle-kit's
+// `meta/_journal.json` or `*_snapshot.json`, and none needs
 // `--> statement-breakpoint`. Those exist only so drizzle-kit can diff schema
 // versions; sati-orm keeps that state in one JSON snapshot per `.sql` file.
 //
-// The bridge is therefore small: one `.sql` file per change, named in order,
-// plus one JSON snapshot the next diff builds from. Dialect-agnostic: the SQL
-// comes from `diffSql`, which already emits postgres, sqlite, or d1 syntax.
+// The bridge is therefore small and dialect-agnostic: the SQL comes from
+// `diffSql`, which already emits postgres, sqlite, or d1 syntax.
 // ---------------------------------------------------------------------------
 
 /** A migration file plus the schema snapshot it brings the database to. */
@@ -30,7 +32,7 @@ export interface MigrationFile {
 
 /** Current migration state of an on-disk folder. */
 export interface MigrationFolder {
-  /** Ordered `.sql` file names, matching wrangler's `name` field. */
+  /** Ordered `.sql` file names, as an applying tool records them. */
   names: string[]
   /** Schema the latest file built, or `{}` for a fresh database. */
   snapshot: SchemaSnapshot
@@ -95,4 +97,21 @@ export async function writeMigrationFile(dir: string, file: MigrationFile): Prom
     JSON.stringify(file.snapshot, null, 2) + "\n",
     "utf8"
   )
+}
+
+/**
+ * Builds a Kysely {@link Migrator} that reads migration files from `folder`.
+ *
+ * Migration files are plain modules exporting `{ up(db), down?(db) }` (see
+ * Kysely's `Migration` type). Kysely's own migrator tracks applied migrations
+ * in a `kysely_migration` table, runs each in a transaction where the dialect
+ * supports it, and returns a `MigrationResultSet` instead of throwing.
+ *
+ * For TypeScript migrations, run your app with a TS loader (`tsx`, `ts-node`).
+ */
+export function createMigrator(db: Kysely<any>, migrationFolder: string): Migrator {
+  return new Migrator({
+    db,
+    provider: new FileMigrationProvider({ fs, path, migrationFolder })
+  })
 }
