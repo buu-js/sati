@@ -1,15 +1,12 @@
 import { sql } from "kysely"
 import type { Kysely } from "kysely"
-import type { z } from "zod"
 import { toSnakeCase } from "./naming"
 import { columnSqlType, zodInfo } from "./sqltype"
 import type {
-  CheckDef,
   ColumnMeta,
   OrmSchema,
   ReferentialAction,
-  SqlDialect,
-  TableName
+  SqlDialect
 } from "./types"
 
 // ---------------------------------------------------------------------------
@@ -142,43 +139,6 @@ function fkAction(onDelete?: ReferentialAction, onUpdate?: ReferentialAction): s
   return `${del}${upd}`
 }
 
-function createTable(
-  table: string,
-  columns: z.ZodRawShape,
-  columnsMeta: Record<string, ColumnMeta> | undefined,
-  primaryKey: readonly string[] | undefined,
-  checks: readonly CheckDef[] | undefined,
-  inlineFks: Fk[],
-  dialect: SqlDialect
-): string {
-  const composite = (primaryKey ?? []).map(toSnakeCase)
-  const lines: string[] = Object.keys(columns).map((name) =>
-    renderColumn(
-      toSnakeCase(name),
-      columnShape(columns[name], columnsMeta?.[name], dialect),
-      dialect,
-      composite.length > 0
-    )
-  )
-
-  if (composite.length > 0) {
-    lines.push(`primary key (${composite.map(quote).join(", ")})`)
-  }
-
-  for (const fk of inlineFks) {
-    lines.push(
-      `foreign key (${quote(fk.column)}) references ${quote(fk.refTable)} (${quote(fk.refColumn)})${fkAction(fk.onDelete, fk.onUpdate)}`
-    )
-  }
-
-  for (const check of checks ?? []) {
-    const expr = `check (${check.expr})`
-    lines.push(check.name ? `constraint ${quote(check.name)} ${expr}` : expr)
-  }
-
-  return `create table ${quote(table)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n)`
-}
-
 function createIndex(
   table: string,
   columns: readonly string[],
@@ -221,54 +181,8 @@ export function generateSql<const S extends OrmSchema>(
   schema: S,
   options?: GenerateSqlOptions
 ): string {
-  const dialect = options?.dialect ?? "postgres"
-  const tables = Object.keys(schema) as TableName<S>[]
-  const fks = collectFks(schema)
-  const ordered = topologicalOrder(tables, fks)
-  const pos = new Map(ordered.map((t, i) => [t, i] as const))
-
-  const statements: string[] = []
-  for (const table of ordered) {
-    const model = schema[table]
-    // postgres inlines only FKs to already-created tables; sqlite inlines all.
-    const inlineFks = fks.filter(
-      (f) =>
-        f.table === table &&
-        (dialect !== "postgres" || (pos.get(f.refTable) ?? Infinity) < (pos.get(table) ?? Infinity))
-    )
-    statements.push(
-      createTable(table, model.columns, model.columnsMeta, model.primaryKey, model.checks, inlineFks, dialect)
-    )
-  }
-
-  // cyclic FKs on postgres: referenced table comes later, so add them now.
-  if (dialect === "postgres") {
-    for (const fk of fks) {
-      if ((pos.get(fk.refTable) ?? Infinity) >= (pos.get(fk.table) ?? Infinity)) {
-        statements.push(alterAddFk(fk))
-      }
-    }
-  }
-
-  for (const table of tables) {
-    const model = schema[table]
-    if (model.columnsMeta) {
-      for (const [column, meta] of Object.entries(model.columnsMeta)) {
-        if (meta.index) {
-          statements.push(
-            createIndex(table, [column], typeof meta.index === "string" ? meta.index : undefined, false)
-          )
-        }
-      }
-    }
-    if (model.indexes) {
-      for (const idx of model.indexes) {
-        statements.push(createIndex(table, idx.columns, idx.name, idx.unique === true, idx.expression, idx.where))
-      }
-    }
-  }
-
-  return statements.map((s) => `${s};`).join("\n\n")
+  // Full DDL is the diff from an empty schema.
+  return diffSql({}, schema, options)
 }
 
 // ---------------------------------------------------------------------------
@@ -617,8 +531,31 @@ export function diffSql(
   // new tables, dependency-ordered
   const newTables = Object.keys(n).filter((t) => !(t in p))
   const ordered = topologicalOrder(newTables, snapshotFks(n))
+  const pos = new Map(ordered.map((t, i) => [t, i] as const))
+
   for (const table of ordered) {
-    statements.push(...createTableFromSnapshot(table, n[table], dialect))
+    const snap = n[table]
+    // postgres inlines only FKs to tables that already exist (prev) or were
+    // created earlier in this batch; sqlite inlines all (forward refs allowed).
+    const inlineFks = snap.fks.filter(
+      (fk) =>
+        dialect !== "postgres" ||
+        fk.refTable in p ||
+        (pos.get(fk.refTable) ?? Infinity) < (pos.get(table) ?? Infinity)
+    )
+    statements.push(...createTableFromSnapshot(table, { ...snap, fks: inlineFks }, dialect))
+  }
+
+  // cyclic FKs among new tables on postgres: the referenced table comes later,
+  // so add them after every CREATE TABLE.
+  if (dialect === "postgres") {
+    for (const table of ordered) {
+      for (const fk of n[table].fks) {
+        const refIsNew = !(fk.refTable in p)
+        const refLater = (pos.get(fk.refTable) ?? Infinity) >= (pos.get(table) ?? Infinity)
+        if (refIsNew && refLater) statements.push(alterAddFk({ ...fk, table }))
+      }
+    }
   }
 
   // altered tables
