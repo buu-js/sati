@@ -1,0 +1,123 @@
+# Writing
+
+`create`, `createMany`, `update`, `remove`, `restore`, and `destroy` all return the affected rows.
+
+## create
+
+```ts
+const user = await orm.user.create({ data: { name: "alice" } })
+```
+
+Columns the database fills (`defaults`) are omitted from input, so you never fabricate an `id`.
+
+### Nested create
+
+Children are written in the same operation, and the foreign key is filled automatically. `create` recurses to any depth; `createMany` bulk-inserts; `connect` re-parents existing rows.
+
+```ts
+const withPosts = await orm.user.create({
+  data: {
+    name: "alice",
+    posts: { create: [{ title: "p1", comments: { create: [{ body: "c1" }] } }] }
+  }
+})
+
+const connectExisting = await orm.user.create({
+  data: { name: "bob", posts: { connect: [{ id: 1 }, { id: 2 }] } }
+})
+```
+
+`disconnect` detaches specific children, `disconnectAll` detaches all. Both set the foreign key to null.
+
+```ts
+await orm.user.create({
+  data: { name: "carol", posts: { connect: [{ id: 1 }], disconnect: [{ id: 2 }] } }
+})
+```
+
+## createMany
+
+```ts
+const users = await orm.user.createMany({ data: [{ name: "b" }, { name: "c" }] })
+```
+
+## update
+
+```ts
+const updated = await orm.user.update({ where: { id: 1 }, data: { name: "renamed" } })
+```
+
+`update` data is a partial column set. Values can be plain or atomic operators, computed in the database.
+
+```ts
+const bumped = await orm.user.update({
+  where: { id: 1 },
+  data: { views: { increment: 1 } }
+})
+```
+
+Atomic operators: `increment`, `decrement`, `multiply`, `divide`.
+
+## upsert
+
+Insert or update on a unique constraint.
+
+```ts
+const upserted = await orm.user.upsert({
+  on: "email",
+  data: { email: "a@x.com", name: "alice" },
+  update: { name: "alice" } // optional; defaults to the whole data
+})
+```
+
+`on` names the unique-constrained column(s), which must be present in `data`.
+
+## Soft delete
+
+`remove` stamps the `deletedAt` column, `restore` clears it, `destroy` hard-deletes regardless of soft delete.
+
+```ts
+await orm.user.remove({ where: { id: 1 } })  // sets deletedAt, hidden from reads
+await orm.user.restore({ where: { id: 1 } }) // clears deletedAt, visible again
+await orm.user.destroy({ where: { id: 1 } }) // hard delete, permanent
+```
+
+## Transactions
+
+Two primitives exist because the engines disagree on what "atomic" means.
+
+| Engine | `transaction(fn)` | `batch(queries)` |
+| --- | --- | --- |
+| Postgres | real `db.transaction()` | one `db.transaction()` |
+| SQLite | real `db.transaction()` | one `db.transaction()` |
+| Cloudflare D1 | no-op (each write auto-commits) | `env.DB.batch([...])` (atomic) |
+
+### transaction
+
+```ts
+await orm.transaction(async (tx) => {
+  const user = await tx.user.findOne({ where: { id: 1 } })
+  await tx.db.insertInto("post").values({ userId: 1, title: "draft" }).execute()
+})
+```
+
+On Postgres and SQLite the callback runs in a real transaction: if it throws, every write rolls back. On D1 the wrapper is skipped, so each write commits independently.
+
+### batch
+
+`batch` takes Kysely query builders, compiles them, and runs them atomically.
+
+```ts
+const results = await orm.batch([
+  orm.db.insertInto("user").values({ name: "alice" }),
+  orm.db.insertInto("post").values({ userId: 1, title: "hello" })
+])
+```
+
+On D1, `batch` needs the raw binding passed to `createOrm`, and maps to `env.DB.batch`.
+
+```ts
+const orm = createOrm(db, schema, { dialect: "d1", d1: env.DB })
+```
+
+The result is one entry per query, engine-specific, typed as `unknown[]`. On D1 it throws if you did not pass `d1`.
