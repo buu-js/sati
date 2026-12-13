@@ -34,15 +34,19 @@ export function deserializeRow(
   return out
 }
 
-/** Date -> integer ms on date columns; null/undefined and non-dates passthrough. */
+/** Date -> integer ms, boolean -> 0/1, on sqlite/d1 columns; null/undefined passthrough. */
 export function serializeValueForColumn(zodType: unknown, value: unknown): unknown {
-  if (zodInfo(zodType).kind === "date" && value instanceof Date) return value.getTime()
+  const kind = zodInfo(zodType).kind
+  if (kind === "date" && value instanceof Date) return value.getTime()
+  if (kind === "boolean" && typeof value === "boolean") return value ? 1 : 0
   return value
 }
 
-/** Integer ms -> Date on date columns; null and non-dates passthrough. */
+/** Integer ms -> Date, 0/1 -> boolean, on sqlite/d1 columns; null passthrough. */
 export function deserializeValueForColumn(zodType: unknown, value: unknown): unknown {
-  if (zodInfo(zodType).kind === "date" && typeof value === "number") return new Date(value)
+  const kind = zodInfo(zodType).kind
+  if (kind === "date" && typeof value === "number") return new Date(value)
+  if (kind === "boolean" && typeof value === "number") return value === 1
   return value
 }
 

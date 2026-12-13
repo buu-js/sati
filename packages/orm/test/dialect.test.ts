@@ -97,6 +97,61 @@ describe("sqlite date columns", () => {
   })
 })
 
+describe("sqlite boolean columns", () => {
+  it("round-trips a boolean as 0/1 via create/findMany", async () => {
+    const schema2 = combine({
+      flag: defineTable({
+        columns: { id: z.number().int(), active: z.boolean() },
+        defaults: ["id"],
+        softDelete: false
+      })
+    })
+    const sqlite2 = sqliteShim(":memory:")
+    const db2 = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite2 }) })
+    await db2.schema
+      .createTable("flag")
+      .addColumn("id", "integer", (c) => c.primaryKey())
+      .addColumn("active", "integer")
+      .execute()
+    const orm2 = createOrm(db2, schema2, { dialect: "sqlite" })
+
+    const created = await orm2.flag.create({ data: { active: true } })
+    expect(created.active).toBe(true)
+
+    const raw = await db2.selectFrom("flag").selectAll().execute()
+    expect(raw[0].active).toBe(1)
+
+    const found = await orm2.flag.findMany()
+    expect(found[0].active).toBe(true)
+  })
+
+  it("filters a boolean where clause against the stored integer", async () => {
+    const schema2 = combine({
+      flag: defineTable({
+        columns: { id: z.number().int(), active: z.boolean() },
+        defaults: ["id"],
+        softDelete: false
+      })
+    })
+    const sqlite2 = sqliteShim(":memory:")
+    const db2 = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite2 }) })
+    await db2.schema
+      .createTable("flag")
+      .addColumn("id", "integer", (c) => c.primaryKey())
+      .addColumn("active", "integer")
+      .execute()
+    const orm2 = createOrm(db2, schema2, { dialect: "sqlite" })
+    await orm2.flag.create({ data: { active: true } })
+    await orm2.flag.create({ data: { active: false } })
+
+    const rows = await orm2.flag.findMany({
+      where: { active: true },
+      orderBy: { id: "asc" }
+    })
+    expect(rows.map((r) => r.id)).toEqual([1])
+  })
+})
+
 describe("sqlite array operators", () => {
   it("has: element membership", async () => {
     const rows = await orm.tag.findMany({
