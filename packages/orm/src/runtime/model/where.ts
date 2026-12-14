@@ -17,6 +17,7 @@ const FILTER_OPS = new Set([
   "contains",
   "startsWith",
   "endsWith",
+  "like",
   "has",
   "hasEvery",
   "hasSome"
@@ -77,9 +78,10 @@ function applyOp(
     sqliteLike && zodType && Array.isArray(v) ? v.map((x) => serializeValueForColumn(zodType, x)) : serialize(v)
   switch (op) {
     case "equals":
-      return eb(physical, "=", serialize(value))
+      // `= null` never matches in SQL; a null filter means IS NULL.
+      return value === null ? eb(physical, "is", null) : eb(physical, "=", serialize(value))
     case "not":
-      return eb(physical, "!=", serialize(value))
+      return value === null ? eb(physical, "is not", null) : eb(physical, "!=", serialize(value))
     case "in":
       return eb(physical, "in", serializeEach(value))
     case "notIn":
@@ -98,6 +100,9 @@ function applyOp(
       return like(eb, physical, `${escapeLike(String(value))}%`)
     case "endsWith":
       return like(eb, physical, `%${escapeLike(String(value))}`)
+    case "like":
+      // A raw SQL LIKE pattern the caller built itself; no escaping.
+      return eb(physical, "like", String(value))
     case "has":
       return dialect === "postgres"
         ? sql`${sql.val(value)} = ANY(${eb.ref(physical)})`

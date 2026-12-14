@@ -1,8 +1,16 @@
-import type { Compilable, Kysely } from "kysely"
+import type { CompiledQuery, Compilable, Kysely } from "kysely"
 import { createModel } from "./model"
 import { createZodSchema } from "./zod"
 import type { InferDatabase, OrmSchema, SqlDialect, TableName } from "../schema"
-import type { D1Binding, OrmWithModels } from "../types"
+import type { BatchItem, D1Binding, OrmWithModels } from "../types"
+
+function isCompilable(item: BatchItem): item is Compilable {
+  return typeof (item as Compilable).compile === "function"
+}
+
+function isCompiled(item: unknown): item is CompiledQuery {
+  return typeof item === "object" && item !== null && "sql" in item && "parameters" in item
+}
 
 export interface CreateOrmOptions {
   /** SQL dialect the runtime targets; gates Postgres-only array operators. Defaults to "postgres". */
@@ -41,21 +49,30 @@ export function createOrm<const S extends OrmSchema>(
           )
         )
     },
-    batch: async (queries: readonly Compilable[]) => {
-      const compiled = queries.map((q) => q.compile())
+    batch: async (queries: readonly BatchItem[]) => {
+      // A caller on D1 may already hold prepared statements; those have no
+      // `.compile()` and go to D1.batch untouched.
+      const prepared = queries.map((q) => {
+        if (!isCompilable(q)) return q
+        const compiled = q.compile()
+        return options?.d1 ? options.d1.prepare(compiled.sql).bind(...compiled.parameters) : compiled
+      })
       if (dialect === "d1") {
         if (!options?.d1) {
           throw new Error(
             'orm.batch() on D1 needs the raw binding: createOrm(db, schema, { dialect: "d1", d1: env.DB })'
           )
         }
-        return options.d1.batch(
-          compiled.map((c) => options.d1!.prepare(c.sql).bind(...c.parameters))
-        )
+        return options.d1.batch(prepared)
       }
       return db.transaction().execute(async (trx) => {
         const out: unknown[] = []
-        for (const c of compiled) out.push(await trx.executeQuery(c))
+        for (const item of prepared) {
+          if (!isCompiled(item)) {
+            throw new Error("orm.batch() outside D1 only accepts Kysely queries (Compilable)")
+          }
+          out.push(await trx.executeQuery(item))
+        }
         return out
       })
     },

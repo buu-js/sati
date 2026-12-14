@@ -75,17 +75,17 @@ export interface CheckDef {
 export interface TableDef<Cols extends z.ZodRawShape = z.ZodRawShape> {
   columns: Cols
   /** Database-level column metadata for SQL generation. Keys must be columns. */
-  columnsMeta?: Record<string, ColumnMeta>
+  columnsMeta?: Record<string, ColumnMeta> | undefined
   /** Composite primary key over multiple columns. Keys must be columns. */
-  primaryKey?: readonly string[]
+  primaryKey?: readonly string[] | undefined
   /** Composite or multi-column indexes, including expression and partial indexes. */
-  indexes?: readonly IndexDef[]
+  indexes?: readonly IndexDef[] | undefined
   /** Table-level CHECK constraints. */
-  checks?: readonly CheckDef[]
+  checks?: readonly CheckDef[] | undefined
   /** Columns the database fills on insert (serial PKs, defaults). Omitted from create input. */
-  defaults?: readonly string[]
+  defaults?: readonly string[] | undefined
   /** Soft delete is on by default (injects a `deletedAt` column); set `false` to disable. */
-  softDelete?: boolean
+  softDelete?: boolean | undefined
 }
 
 /**

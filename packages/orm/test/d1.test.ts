@@ -95,6 +95,17 @@ describe("batch", () => {
     expect(stmts[0].sql).toContain('from "user"')
   })
 
+  it("passes an already-prepared D1 statement through untouched", async () => {
+    const prepared = { bind: (...p: unknown[]) => ({ bound: p }) }
+    const d1 = {
+      prepare: (sql: string) => ({ bind: (...p: unknown[]) => ({ sql, params: p }) }),
+      batch: vi.fn(async (stmts: unknown[]) => stmts)
+    }
+    const d1orm = createOrm(db, schema, { dialect: "d1", d1 })
+    await d1orm.batch([prepared, db.selectFrom("user").selectAll()])
+    expect(d1.batch.mock.calls[0][0][0]).toBe(prepared)
+  })
+
   it("runs in a transaction on non-D1 dialects", async () => {
     const pgOrm = createOrm(db, schema) // default postgres
     const tx = vi.spyOn(db, "transaction")

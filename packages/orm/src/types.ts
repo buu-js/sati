@@ -1,4 +1,12 @@
 import type { Compilable, Kysely } from "kysely"
+
+/** A statement a D1 caller already prepared (`env.DB.prepare(...).bind(...)`). */
+export interface PreparedStatement {
+  bind(...values: unknown[]): unknown
+}
+
+/** A Kysely query to compile, or (on D1) a statement the caller already prepared. */
+export type BatchItem = Compilable | PreparedStatement
 import { z } from "zod"
 import type {
   ChildOf,
@@ -443,8 +451,11 @@ export interface D1Binding {
 export interface Orm<S extends OrmSchema> {
   db: Kysely<InferDatabase<S>>
   transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => Promise<R>
-  /** Runs Kysely queries atomically: `D1.batch` on D1, one transaction elsewhere. */
-  batch: (queries: readonly Compilable[]) => Promise<unknown[]>
+  /**
+   * Runs Kysely queries atomically: `D1.batch` on D1, one transaction elsewhere.
+   * On D1 an already-prepared statement may be passed as is.
+   */
+  batch: (queries: readonly BatchItem[]) => Promise<unknown[]>
   zod: ZodOf<S>
 }
 

@@ -182,7 +182,8 @@ export function deserializeRow(
   tsKeys: readonly string[]
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const tsKey of tsKeys) out[tsKey] = row[toSnakeCase(tsKey)]
+  // A CamelCasePlugin on the caller's Kysely instance already hands back TS keys.
+  for (const tsKey of tsKeys) out[tsKey] = tsKey in row ? row[tsKey] : row[toSnakeCase(tsKey)]
   return out
 }
 
