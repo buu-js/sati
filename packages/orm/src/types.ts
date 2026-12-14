@@ -92,10 +92,11 @@ export type DefaultsOf<S extends OrmSchema, T extends TableName<S>> = S[T] exten
   : never
 
 /** Columns the caller provides on insert: everything except database defaults. */
-export type CreateInput<S extends OrmSchema, T extends TableName<S>> = Omit<
-  InputOf<S, T>,
-  DefaultsOf<S, T>
->
+export type CreateInput<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = Omit<InputOf<S, T>, DefaultsOf<S, T> | Scoped>
 
 // the child foreign key is filled from the parent; omit it from child input.
 type ChildForeignKey<
@@ -108,31 +109,34 @@ type ChildForeignKey<
 type FlatChild<
   S extends OrmSchema,
   T extends TableName<S>,
-  R extends RelationKey<S, T>
-> = Omit<CreateInput<S, ChildOf<S, T, R>>, ChildForeignKey<S, T, R>>
+  R extends RelationKey<S, T>,
+  Scoped extends string
+> = Omit<CreateInput<S, ChildOf<S, T, R>, Scoped>, ChildForeignKey<S, T, R>>
 
 // a child in `create`; recursive: it may itself nest children to any depth
 type NestedChild<
   S extends OrmSchema,
   T extends TableName<S>,
-  R extends RelationKey<S, T>
-> = Omit<NestedCreateInput<S, ChildOf<S, T, R>>, ChildForeignKey<S, T, R>>
+  R extends RelationKey<S, T>,
+  Scoped extends string
+> = Omit<NestedCreateInput<S, ChildOf<S, T, R>, Scoped>, ChildForeignKey<S, T, R>>
 
 /** Nested relation writes: `create` children in the same operation, any depth. */
 export type NestedCreateInput<
   S extends OrmSchema,
-  T extends TableName<S>
-> = CreateInput<S, T> & {
+  T extends TableName<S>,
+  Scoped extends string = never
+> = CreateInput<S, T, Scoped> & {
   [R in RelationKey<S, T>]?: RelationsOf<S, T>[R] extends { type: "many" }
     ? {
-        create?: readonly NestedChild<S, T, R>[]
-        createMany?: { data: readonly FlatChild<S, T, R>[] }
+        create?: readonly NestedChild<S, T, R, Scoped>[]
+        createMany?: { data: readonly FlatChild<S, T, R, Scoped>[] }
         connect?: readonly WhereArg<S, ChildOf<S, T, R>>[]
         disconnect?: readonly WhereArg<S, ChildOf<S, T, R>>[]
         disconnectAll?: boolean
       }
     : {
-        create?: NestedChild<S, T, R>
+        create?: NestedChild<S, T, R, Scoped>
         connect?: WhereArg<S, ChildOf<S, T, R>>
         disconnect?: boolean
       }
@@ -152,12 +156,20 @@ export type UpdateInput<S extends OrmSchema, T extends TableName<S>> = {
   [K in ColumnKey<S, T>]?: UpdateField<InputOf<S, T>[K]>
 }
 
-export type CreateArgs<S extends OrmSchema, T extends TableName<S>> = {
-  data: NestedCreateInput<S, T>
+export type CreateArgs<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = {
+  data: NestedCreateInput<S, T, Scoped>
 }
 
-export type CreateManyArgs<S extends OrmSchema, T extends TableName<S>> = {
-  data: readonly CreateInput<S, T>[]
+export type CreateManyArgs<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = {
+  data: readonly CreateInput<S, T, Scoped>[]
 }
 
 export type UpdateArgs<S extends OrmSchema, T extends TableName<S>> = {
@@ -174,10 +186,14 @@ export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
   includeDeleted?: boolean
 }
 
-export type UpsertArgs<S extends OrmSchema, T extends TableName<S>> = {
+export type UpsertArgs<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = {
   /** Unique-constrained columns to conflict on (must be provided in `data`). */
   on: ColumnKey<S, T>[] | ColumnKey<S, T>
-  data: CreateInput<S, T>
+  data: CreateInput<S, T, Scoped>
   /** Columns to update on conflict; defaults to the whole `data`. */
   update?: UpdateInput<S, T>
 }
@@ -399,7 +415,11 @@ export type FindOneResult<
   "include" extends keyof Args ? Args["include"] : undefined
 > | null
 
-export interface Model<S extends OrmSchema, T extends TableName<S>> {
+export interface Model<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> {
   findMany(): Promise<Array<Row<S, T>>>
   findMany<Args extends FindManyArgs<S, T>>(
     args: Args
@@ -411,9 +431,9 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   count(args?: CountArgs<S, T>): Promise<number>
   aggregate<A extends AggregateArgs<S, T>>(args: A): Promise<AggregateResult<S, T, A>>
   groupBy<A extends GroupByArgs<S, T>>(args: A): Promise<GroupByResult<S, T, A>>
-  upsert(args: UpsertArgs<S, T>): Promise<Row<S, T> | undefined>
-  create(args: CreateArgs<S, T>): Promise<Row<S, T>>
-  createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
+  upsert(args: UpsertArgs<S, T, Scoped>): Promise<Row<S, T> | undefined>
+  create(args: CreateArgs<S, T, Scoped>): Promise<Row<S, T>>
+  createMany(args: CreateManyArgs<S, T, Scoped>): Promise<Array<Row<S, T>>>
   update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>
   /** Soft delete: marks rows with the schema's softDelete flag. Requires `softDelete` config. */
   remove(args: DeleteArgs<S, T>): Promise<Array<Row<S, T>>>
@@ -489,9 +509,9 @@ export interface WriteHooks {
   afterWrite?(context: WriteContext & { readonly rows: unknown[] }): unknown | Promise<unknown>
 }
 
-export interface Orm<S extends OrmSchema> {
+export interface Orm<S extends OrmSchema, Scoped extends string = never> {
   db: Kysely<InferDatabase<S>>
-  transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => Promise<R>
+  transaction: <R>(fn: (tx: OrmWithModels<S, Scoped>) => Promise<R>) => Promise<R>
   /**
    * Runs Kysely queries atomically: `D1.batch` on D1, one transaction elsewhere.
    * On D1 an already-prepared statement may be passed as is.
@@ -501,13 +521,17 @@ export interface Orm<S extends OrmSchema> {
    * Returns a new orm that shares this instance's database and hooks but binds
    * a fresh scope. Scope values are read when this is called, so the same base
    * orm can serve any number of requests without leaking tenants across them.
+   * Scope keys become optional on write inputs.
    */
-  withScope(scope: Scope): OrmWithModels<S>
+  withScope<Scoped2 extends string>(scope: Record<Scoped2, unknown>): OrmWithModels<S, Scoped | Scoped2>
   zod: ZodOf<S>
 }
 
-export type OrmWithModels<S extends OrmSchema> = Orm<S> & {
-  [T in TableName<S>]: Model<S, T>
+export type OrmWithModels<S extends OrmSchema, Scoped extends string = never> = Orm<
+  S,
+  Scoped
+> & {
+  [T in TableName<S>]: Model<S, T, Scoped>
 }
 
 // ---------------------------------------------------------------------------

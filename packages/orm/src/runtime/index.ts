@@ -12,22 +12,25 @@ function isCompiled(item: unknown): item is CompiledQuery {
   return typeof item === "object" && item !== null && "sql" in item && "parameters" in item
 }
 
-export interface CreateOrmOptions {
+export interface CreateOrmOptions<Scoped extends string = never> {
   /** SQL dialect the runtime targets; gates Postgres-only array operators. Defaults to "postgres". */
   dialect?: SqlDialect
   /** Raw D1 binding (env.DB), required for `batch()` when dialect is "d1". */
   d1?: D1Binding
   /** Immutable values injected into every read and write (tenant scoping). */
-  scope?: Scope
+  scope?: Record<Scoped, unknown>
   /** Write pipeline hooks. */
   hooks?: WriteHooks
 }
 
-export function createOrm<const S extends OrmSchema>(
+export function createOrm<
+  const S extends OrmSchema,
+  const Scoped extends string = never
+>(
   db: Kysely<InferDatabase<S>>,
   schema: S,
-  options?: CreateOrmOptions
-): OrmWithModels<S> {
+  options?: CreateOrmOptions<Scoped>
+): OrmWithModels<S, Scoped> {
   const dialect = options?.dialect ?? "postgres"
   const models: Record<string, unknown> = {}
   for (const table of Object.keys(schema) as TableName<S>[]) {
@@ -55,7 +58,7 @@ export function createOrm<const S extends OrmSchema>(
         hooks: options?.hooks
       }),
     // shortcut: Transaction<DB> shares Kysely's query API; cast is safe.
-    transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => {
+    transaction: <R>(fn: (tx: OrmWithModels<S, Scoped>) => Promise<R>) => {
       // D1 has no interactive transactions; run the callback directly.
       if (dialect === "d1") {
         return fn(
@@ -109,5 +112,5 @@ export function createOrm<const S extends OrmSchema>(
     ...models
   }
 
-  return orm as unknown as OrmWithModels<S>
+  return orm as unknown as OrmWithModels<S, Scoped>
 }

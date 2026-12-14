@@ -54,8 +54,8 @@ describe("scope", () => {
     const a = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "a" } })
     const b = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "b" } })
 
-    await a.note.create({ data: { id: 1, body: "a-one", orgId: "a" } })
-    await b.note.create({ data: { id: 2, body: "b-one", orgId: "b" } })
+    await a.note.create({ data: { id: 1, body: "a-one" } })
+    await b.note.create({ data: { id: 2, body: "b-one" } })
 
     expect(await a.note.findMany({})).toEqual([expect.objectContaining({ id: 1, orgId: "a" })])
     expect(await b.note.findMany({})).toEqual([expect.objectContaining({ id: 2, orgId: "b" })])
@@ -64,22 +64,15 @@ describe("scope", () => {
     expect(await a.note.findOne({ where: { id: 2 } })).toBeNull()
   })
 
-  it("overrides a tenant column the caller passed", async () => {
-    const a = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "a" } })
-    await a.note.create({ data: { id: 3, body: "stamped", orgId: "WRONG" } })
-    const row = await a.note.findOne({ where: { id: 3 } })
-    expect(row?.orgId).toBe("a")
-  })
-
   it("does not let an upsert overwrite another tenant through a shared unique key", async () => {
     const a = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "a" } })
     const b = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "b" } })
 
-    await a.note.create({ data: { id: 10, body: "shared", orgId: "a" } })
+    await a.note.create({ data: { id: 10, body: "shared" } })
 
     const conflicted = await b.note.upsert({
       on: "body",
-      data: { id: 11, body: "shared", orgId: "b" }
+      data: { id: 11, body: "shared" }
     })
 
     expect(conflicted).toBeUndefined()
@@ -93,6 +86,7 @@ describe("write hooks", () => {
     let afterRows: unknown[] = []
     const orm = createOrm(db, schema, {
       dialect: "sqlite",
+      scope: { orgId: "a" },
       hooks: {
         beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined),
         afterWrite: ({ rows }) => {
@@ -101,7 +95,7 @@ describe("write hooks", () => {
       }
     })
 
-    const row = await orm.note.create({ data: { id: 5, body: "logged", orgId: "a" } })
+    const row = await orm.note.create({ data: { id: 5, body: "logged" } })
     expect(row).toEqual(expect.objectContaining({ id: 5 }))
 
     const audits = await db.selectFrom("audit").selectAll().execute()
@@ -112,16 +106,17 @@ describe("write hooks", () => {
   it("rolls the audit row back when the main write fails", async () => {
     const orm = createOrm(db, schema, {
       dialect: "sqlite",
+      scope: { orgId: "a" },
       hooks: {
         beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
       }
     })
 
-    await orm.note.create({ data: { id: 6, body: "good", orgId: "a" } })
+    await orm.note.create({ data: { id: 6, body: "good" } })
     const before = await db.selectFrom("audit").selectAll().execute()
 
     // Reusing a primary key fails the main insert and must undo the audit row too.
-    await expect(orm.note.create({ data: { id: 6, body: "again", orgId: "a" } })).rejects.toThrow()
+    await expect(orm.note.create({ data: { id: 6, body: "again" } })).rejects.toThrow()
     const after = await db.selectFrom("audit").selectAll().execute()
     expect(after).toEqual(before)
   })
@@ -138,12 +133,13 @@ describe("write hooks on D1", () => {
     const orm = createOrm(db, schema, {
       dialect: "d1",
       d1,
+      scope: { orgId: "a" },
       hooks: {
         beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
       }
     })
 
-    await orm.note.create({ data: { id: 7, body: "d1", orgId: "a" } })
+    await orm.note.create({ data: { id: 7, body: "d1" } })
     expect(d1.batch).toHaveBeenCalledTimes(1)
     const stmts = d1.batch.mock.calls[0][0] as unknown[]
     expect(stmts).toHaveLength(2)
@@ -157,8 +153,8 @@ describe("withScope", () => {
     const a = base.withScope({ orgId: "wa" })
     const b = base.withScope({ orgId: "wb" })
 
-    await a.note.create({ data: { id: 20, body: "a-scoped", orgId: "wa" } })
-    await b.note.create({ data: { id: 21, body: "b-scoped", orgId: "wb" } })
+    await a.note.create({ data: { id: 20, body: "a-scoped" } })
+    await b.note.create({ data: { id: 21, body: "b-scoped" } })
 
     expect(await a.note.findMany({})).toEqual([expect.objectContaining({ id: 20, orgId: "wa" })])
     expect(await b.note.findMany({})).toEqual([expect.objectContaining({ id: 21, orgId: "wb" })])

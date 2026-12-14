@@ -5,6 +5,7 @@ import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull,
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
 import { applyWhere, scopeOf, scopePredicate } from "./where"
+import { mapUniqueError } from "../../errors"
 import type { ModelCtx, OrmSchema, TableName } from "../../schema"
 import type {
   AggregateArgs,
@@ -45,32 +46,45 @@ async function runUnit(
   statements: readonly BatchItem[]
 ): Promise<unknown[][]> {
   const compiled = statements.map((s) => (isCompilable(s) ? s.compile() : undefined))
-  if (ctx.dialect === "d1") {
-    const d1 = ctx.d1
-    if (!d1) {
-      throw new Error(
-        "orm write on D1 needs the raw binding: createOrm(db, schema, { dialect: \"d1\", d1: env.DB })"
-      )
+  try {
+    if (ctx.dialect === "d1") {
+      const d1 = ctx.d1
+      if (!d1) {
+        throw new Error(
+          "orm write on D1 needs the raw binding: createOrm(db, schema, { dialect: \"d1\", d1: env.DB })"
+        )
+      }
+      const prepared = statements.map((s, i) => {
+        const c = compiled[i]
+        return c ? d1.prepare(c.sql).bind(...c.parameters) : s
+      })
+      const results = await d1.batch(prepared)
+      return results.map(rowsOf)
     }
-    const prepared = statements.map((s, i) => {
-      const c = compiled[i]
-      return c ? d1.prepare(c.sql).bind(...c.parameters) : s
+    // Already inside a transaction (nested create): run sequentially, still atomic.
+    if (ctx.inTransaction) {
+      const out: unknown[][] = []
+      for (const c of compiled) {
+        if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
+        out.push((await ctx.db.executeQuery(c)).rows as unknown[])
+      }
+      return out
+    }
+    const mustCompile: CompiledQuery[] = []
+    for (const c of compiled) {
+      if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
+      mustCompile.push(c)
+    }
+    return ctx.db.transaction().execute(async (trx) => {
+      const out: unknown[][] = []
+      for (const c of mustCompile) {
+        out.push((await trx.executeQuery(c)).rows as unknown[])
+      }
+      return out
     })
-    const results = await d1.batch(prepared)
-    return results.map(rowsOf)
+  } catch (err) {
+    throw mapUniqueError(err)
   }
-  const mustCompile: CompiledQuery[] = []
-  for (const c of compiled) {
-    if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
-    mustCompile.push(c)
-  }
-  return ctx.db.transaction().execute(async (trx) => {
-    const out: unknown[][] = []
-    for (const c of mustCompile) {
-      out.push((await trx.executeQuery(c)).rows as unknown[])
-    }
-    return out
-  })
 }
 
 async function collectOnWrite(
@@ -128,8 +142,46 @@ async function executeRows(statement: BatchItem): Promise<unknown[]> {
   if (!isExecutable(statement)) {
     throw new Error("orm write outside D1 only accepts Kysely queries")
   }
-  const rows = await statement.execute()
-  return Array.isArray(rows) ? rows : []
+  try {
+    const rows = await statement.execute()
+    return Array.isArray(rows) ? rows : []
+  } catch (err) {
+    throw mapUniqueError(err)
+  }
+}
+
+/** Overlays the scope onto scalar values, so tenant columns are always stamped. */
+function scopedScalars(ctx: ModelCtx, scalars: Record<string, unknown>): Record<string, unknown> {
+  const scope = scopeOf(ctx)
+  return scope ? { ...scalars, ...scope } : scalars
+}
+
+/** Inserts one row through the write pipeline; returns its deserialized row. */
+async function insertRow(
+  ctx: ModelCtx,
+  scalars: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const builder = ctx.db
+    .insertInto(ctx.table)
+    .values(serializeRow(cols, ctx.dialect, scopedScalars(ctx, scalars)) as never)
+    .returningAll()
+  const [row] = await finishWrite(ctx, "create", scalars, builder)
+  return row
+}
+
+/** Inserts several rows through the write pipeline (nested `createMany`). */
+async function insertRows(
+  ctx: ModelCtx,
+  rows: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> {
+  if (rows.length === 0) return []
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const builder = ctx.db
+    .insertInto(ctx.table)
+    .values(rows.map((r) => serializeRow(cols, ctx.dialect, scopedScalars(ctx, r))) as never)
+    .returningAll()
+  return finishWrite(ctx, "createMany", rows, builder)
 }
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
@@ -195,12 +247,8 @@ async function insertNested(
     if (!nested.has(k)) scalars[k] = v
   }
 
-  const inserted = await db
-    .insertInto(table)
-    .values(serializeRow(schema[table].columns as Record<string, unknown>, ctx.dialect, scalars) as never)
-    .returningAll()
-    .execute()
-  const row = deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, inserted[0])
+  // Through the pipeline so scope is stamped and hooks fire for nested rows too.
+  const row = await insertRow(ctx, scalars)
 
   for (const relName of nested) {
     const rel = relations![relName]
@@ -217,10 +265,7 @@ async function insertNested(
 
     if (arg.createMany?.data !== undefined) {
       const rows = (arg.createMany.data as any[]).map((c) => ({ ...c, ...fk }))
-      await db
-        .insertInto(rel.table)
-        .values(rows as never)
-        .execute()
+      await insertRows(childCtx, rows)
     }
 
     if (arg.connect !== undefined) {
@@ -326,7 +371,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       }
 
       return (await db.transaction().execute(async (trx) => {
-        return insertNested({ ...ctx, db: trx }, data as Record<string, any>)
+        return insertNested({ ...ctx, db: trx, inTransaction: true }, data as Record<string, any>)
       })) as never
     },
     createMany: async ({ data }: CreateManyArgs<S, T>) => {

@@ -129,6 +129,8 @@ export interface ModelCtx<
   hooks?: WriteHooks | undefined
   /** Raw D1 binding, present when `dialect` is "d1". */
   d1?: D1Binding | undefined
+  /** Internal: true when already inside a transaction (nested create). */
+  inTransaction?: boolean | undefined
 }
 
 export type TableName<S extends OrmSchema> = Extract<keyof S, string>
