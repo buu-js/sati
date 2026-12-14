@@ -89,12 +89,12 @@ describe("scope", () => {
 })
 
 describe("write hooks", () => {
-  it("runs onWrite in the same unit and afterWrite with the returned rows", async () => {
+  it("runs beforeWrite in the same unit and afterWrite with the returned rows", async () => {
     let afterRows: unknown[] = []
     const orm = createOrm(db, schema, {
       dialect: "sqlite",
       hooks: {
-        onWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined),
+        beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined),
         afterWrite: ({ rows }) => {
           afterRows = rows
         }
@@ -113,7 +113,7 @@ describe("write hooks", () => {
     const orm = createOrm(db, schema, {
       dialect: "sqlite",
       hooks: {
-        onWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
+        beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
       }
     })
 
@@ -139,7 +139,7 @@ describe("write hooks on D1", () => {
       dialect: "d1",
       d1,
       hooks: {
-        onWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
+        beforeWrite: ({ operation, data }) => (operation === "create" ? auditFor(data) : undefined)
       }
     })
 

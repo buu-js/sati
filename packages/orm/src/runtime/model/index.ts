@@ -78,7 +78,7 @@ async function collectOnWrite(
   operation: WriteContext["operation"],
   data: unknown
 ): Promise<BatchItem[]> {
-  const hook = ctx.hooks?.onWrite
+  const hook = ctx.hooks?.beforeWrite
   if (!hook) return []
   const out = await hook({ table: ctx.table, operation, data, scope: ctx.scope })
   if (!out) return []

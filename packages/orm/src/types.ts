@@ -474,11 +474,11 @@ export interface WriteContext {
 }
 
 /**
- * Write pipeline. `onWrite` returns statements that run atomically with the
+ * Write pipeline. `beforeWrite` returns statements that run atomically with the
  * write; `afterWrite` runs after the unit commits, for side effects only.
  */
 export interface WriteHooks {
-  onWrite?(
+  beforeWrite?(
     context: WriteContext
   ):
     | BatchItem
