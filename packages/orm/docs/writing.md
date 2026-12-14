@@ -100,25 +100,30 @@ On `upsert`, the scope guards the conflict path, so a tenant cannot overwrite an
 
 ## Write pipeline
 
-Two optional hooks extend writes. `beforeWrite` returns statements that run atomically with the write, and `afterWrite` runs after the unit commits.
+Two optional hooks extend writes. `beforeWrite` returns statements that join the write's atomic unit, ordered around it; `afterWrite` runs after the unit commits.
+
+`beforeWrite` receives `{ table, operation, data, where, meta, scope }`. Return a bare statement or array to run it **after** the main write, or `{ before, after }` to place statements on either side. `before` runs first, so a hard `destroy` can write its audit row while the row still exists. `meta` is the caller's `meta` on the write, so per-call facts like an outbox id reach the hook without becoming a column.
 
 ```ts
 const orm = createOrm(db, schema, {
   dialect: "d1",
   d1: env.DB,
   hooks: {
-    beforeWrite: ({ table, operation, data, scope }) =>
-      db
+    beforeWrite: ({ table, operation, data, where, meta, scope }) => {
+      const rowId = (data as { id?: string }).id ?? (where as { id?: string })?.id
+      const insert = db
         .insertInto("activity_log")
-        .values({ table, operation, rowId: data.id, organizationId: scope.organizationId }),
-    afterWrite: ({ table, operation, rows }) => {
+        .values({ table, operation, rowId, outboxId: meta?.outboxId ?? null, organizationId: scope.organizationId })
+      return operation === "destroy" ? { before: insert } : insert
+    },
+    afterWrite: ({ rows }) => {
       // rows are the written rows; fire notifications, etc.
     }
   }
 })
 ```
 
-`beforeWrite` fires for every write, including each parent and child row of a nested `create`. Its statements join the same atomic unit as the write: `D1.batch` on D1, one transaction elsewhere. On D1 the returned rows exist only after the batch commits, so compute any needed id in the app before the write rather than reading it back in `beforeWrite`.
+`beforeWrite` fires for every write, including each parent and child row of a nested `create`, and for `update`, `remove`, `restore`, and `destroy` (with `where` filled in). Its statements join the same atomic unit as the write: `D1.batch` on D1, one transaction elsewhere. On D1 the returned rows exist only after the batch commits, so compute any needed id in the app before the write rather than reading it back in `beforeWrite`.
 
 `afterWrite` is for non-database side effects that may fail on their own. Do not put an audit log there: on D1 the write has already committed, so a hook failure would leave the write in and the log out.
 

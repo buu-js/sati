@@ -162,6 +162,8 @@ export type CreateArgs<
   Scoped extends string = never
 > = {
   data: NestedCreateInput<S, T, Scoped>
+  /** Per-call metadata forwarded to write hooks. */
+  meta?: Record<string, unknown>
 }
 
 export type CreateManyArgs<
@@ -170,15 +172,18 @@ export type CreateManyArgs<
   Scoped extends string = never
 > = {
   data: readonly CreateInput<S, T, Scoped>[]
+  meta?: Record<string, unknown>
 }
 
 export type UpdateArgs<S extends OrmSchema, T extends TableName<S>> = {
   where: WhereArg<S, T>
   data: UpdateInput<S, T>
+  meta?: Record<string, unknown>
 }
 
 export type DeleteArgs<S extends OrmSchema, T extends TableName<S>> = {
   where: WhereArg<S, T>
+  meta?: Record<string, unknown>
 }
 
 export type CountArgs<S extends OrmSchema, T extends TableName<S>> = {
@@ -196,6 +201,7 @@ export type UpsertArgs<
   data: CreateInput<S, T, Scoped>
   /** Columns to update on conflict; defaults to the whole `data`. */
   update?: UpdateInput<S, T>
+  meta?: Record<string, unknown>
 }
 
 // ---------------------------------------------------------------------------
@@ -490,22 +496,36 @@ export interface WriteContext {
   readonly operation: WriteOperation
   /** The caller's payload, camelCase and unserialized. */
   readonly data: unknown
+  /** The where clause the caller passed, for update/remove/restore/destroy. */
+  readonly where: unknown
+  /** Caller-supplied per-call metadata (outbox id, batch id, ...), forwarded to hooks. */
+  readonly meta: Record<string, unknown> | undefined
   readonly scope: Scope | undefined
 }
 
+/** Statements a hook contributes around the write, run in the same atomic unit. */
+export interface WriteExtras {
+  /** Statements that run before the main write (e.g. an audit row for a hard delete). */
+  readonly before?: BatchItem | readonly BatchItem[]
+  /** Statements that run after the main write (e.g. an audit row for a create or update). */
+  readonly after?: BatchItem | readonly BatchItem[]
+}
+
 /**
- * Write pipeline. `beforeWrite` returns statements that run atomically with the
- * write; `afterWrite` runs after the unit commits, for side effects only.
+ * Write pipeline. `beforeWrite` returns statements that join the write's atomic
+ * unit, ordered around it by `WriteExtras`; a bare statement or array is treated
+ * as `after`. `afterWrite` runs after the unit commits, for side effects only.
  */
 export interface WriteHooks {
   beforeWrite?(
     context: WriteContext
   ):
+    | WriteExtras
     | BatchItem
     | readonly BatchItem[]
     | undefined
     | void
-    | Promise<BatchItem | readonly BatchItem[] | undefined | void>
+    | Promise<WriteExtras | BatchItem | readonly BatchItem[] | undefined | void>
   afterWrite?(context: WriteContext & { readonly rows: unknown[] }): unknown | Promise<unknown>
 }
 
