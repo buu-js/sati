@@ -183,21 +183,23 @@ function scopedScalars(ctx: ModelCtx, scalars: Record<string, unknown>): Record<
 /** Inserts one row through the write pipeline; returns its deserialized row. */
 async function insertRow(
   ctx: ModelCtx,
-  scalars: Record<string, unknown>
+  scalars: Record<string, unknown>,
+  meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
   const builder = ctx.db
     .insertInto(ctx.table)
     .values(serializeRow(cols, ctx.dialect, scopedScalars(ctx, scalars)) as never)
     .returningAll()
-  const [row] = await finishWrite(ctx, "create", scalars, builder)
+  const [row] = await finishWrite(ctx, "create", scalars, builder, undefined, meta)
   return row
 }
 
 /** Inserts several rows through the write pipeline (nested `createMany`). */
 async function insertRows(
   ctx: ModelCtx,
-  rows: Record<string, unknown>[]
+  rows: Record<string, unknown>[],
+  meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>[]> {
   if (rows.length === 0) return []
   const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
@@ -205,7 +207,7 @@ async function insertRows(
     .insertInto(ctx.table)
     .values(rows.map((r) => serializeRow(cols, ctx.dialect, scopedScalars(ctx, r))) as never)
     .returningAll()
-  return finishWrite(ctx, "createMany", rows, builder)
+  return finishWrite(ctx, "createMany", rows, builder, undefined, meta)
 }
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
@@ -261,7 +263,8 @@ function buildUpdateSet(ctx: ModelCtx, data: Record<string, unknown>): any {
 async function insertNested(
   ctx: ModelCtx,
   data: Record<string, any>,
-  parentKey?: Record<string, unknown>
+  parentKey?: Record<string, unknown>,
+  meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const { db, schema, table } = ctx
   const relations = schema[table]?.relations
@@ -272,7 +275,7 @@ async function insertNested(
   }
 
   // Through the pipeline so scope is stamped and hooks fire for nested rows too.
-  const row = await insertRow(ctx, scalars)
+  const row = await insertRow(ctx, scalars, meta)
 
   for (const relName of nested) {
     const rel = relations![relName]
@@ -283,13 +286,13 @@ async function insertNested(
     if (arg.create !== undefined) {
       const children = (Array.isArray(arg.create) ? arg.create : [arg.create]) as any[]
       for (const child of children) {
-        await insertNested(childCtx, child, fk)
+        await insertNested(childCtx, child, fk, meta)
       }
     }
 
     if (arg.createMany?.data !== undefined) {
       const rows = (arg.createMany.data as any[]).map((c) => ({ ...c, ...fk }))
-      await insertRows(childCtx, rows)
+      await insertRows(childCtx, rows, meta)
     }
 
     if (arg.connect !== undefined) {
@@ -391,11 +394,16 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
 
       // D1 has no interactive transactions; nested writes run without one.
       if (ctx.dialect === "d1") {
-        return (await insertNested(ctx, data as Record<string, any>)) as never
+        return (await insertNested(ctx, data as Record<string, any>, undefined, meta)) as never
       }
 
       return (await db.transaction().execute(async (trx) => {
-        return insertNested({ ...ctx, db: trx, inTransaction: true }, data as Record<string, any>)
+        return insertNested(
+          { ...ctx, db: trx, inTransaction: true },
+          data as Record<string, any>,
+          undefined,
+          meta
+        )
       })) as never
     },
     createMany: async ({ data, meta }: CreateManyArgs<S, T>) => {

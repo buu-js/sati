@@ -89,3 +89,29 @@ describe("UniqueViolation", () => {
     expect((await orm.user.create({ data: { id: 6, name: "dave" } })).id).toBe(6)
   })
 })
+
+describe("nested create meta", () => {
+  it("forwards the caller's meta to every child hook", async () => {
+    const seen: { table: string; outbox?: unknown }[] = []
+    const orm = createOrm(db, schema, {
+      dialect: "sqlite",
+      scope: { orgId: "a" },
+      hooks: {
+        beforeWrite: ({ table, meta }) => {
+          seen.push({ table, outbox: meta?.outboxId })
+          return undefined
+        }
+      }
+    })
+
+    await orm.user.create({
+      data: { id: 30, name: "meta", posts: { create: [{ id: 31, title: "m1" }] } },
+      meta: { outboxId: "o-nested" }
+    })
+
+    expect(seen).toEqual([
+      { table: "user", outbox: "o-nested" },
+      { table: "post", outbox: "o-nested" }
+    ])
+  })
+})
