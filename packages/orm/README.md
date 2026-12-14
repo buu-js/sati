@@ -358,10 +358,13 @@ The result is one entry per query; its shape is engine-specific (`D1Result` on D
 
 ## Migrations
 
+Migration helpers live in their own entry point, `@buujs/sati-orm/migration`. Keeping them off the root import keeps `node:fs` out of the runtime bundle, which matters for Cloudflare D1 deployments.
+
 `sati-orm` writes plain `.sql` migration files, one per schema change, plus a JSON snapshot beside each. `nextMigrationFile` diffs the current schema against the snapshot and returns the next file (or `null` when nothing changed); `writeMigrationFile` writes the `.sql` and its snapshot. Any tool that reads ordered `.sql` files and splits on `;` applies them (wrangler d1, node-pg-migrate, a CI step). No drizzle-kit `meta/` files, no `--> statement-breakpoint`.
 
 ```ts
-import { combine, defineTable, nextMigrationFile, writeMigrationFile } from "@buujs/sati-orm"
+import { combine, defineTable } from "@buujs/sati-orm"
+import { nextMigrationFile, writeMigrationFile } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const user = defineTable({
@@ -382,7 +385,8 @@ if (next) await writeMigrationFile("./migrations", next) // 0000_sqlite.sql + .j
 `generateSql(schema, { dialect })` emits the `CREATE TABLE` DDL (with indexes and foreign keys) directly from the schema, the way drizzle-kit generates migrations from its schema. Columns are zod types; `columnsMeta` and `relations` carry the database facts zod cannot express: primary key, unique, auto-increment, index, type/default overrides, and foreign keys.
 
 ```ts
-import { combine, relations, defineTable, generateSql, many } from "@buujs/sati-orm"
+import { combine, relations, defineTable, many } from "@buujs/sati-orm"
+import { generateSql } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const user = defineTable({
@@ -519,7 +523,8 @@ A named check renders as `constraint "name" check (expr)`; an unnamed one as `ch
 `diffSql(prev, next)` and `push(db, schema)` give you drizzle-kit-style schema evolution from the assembled schema. `diffSql` compares two schemas (or two snapshots) and emits the `CREATE` / `ALTER` / `DROP` statements that turn one into the other. `push` applies that diff directly to a live database and journals the result, so the next `push` only applies what changed.
 
 ```ts
-import { combine, defineTable, diffSql, push, schemaSnapshot } from "@buujs/sati-orm"
+import { combine, defineTable } from "@buujs/sati-orm"
+import { diffSql, push, schemaSnapshot } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const v1 = combine({
@@ -673,12 +678,15 @@ Scalar columns are required. Relation fields are optional so the same schema val
 | `createZodSchema(schema)`   | Emit a `z.object` per model                           |
 | `orm.transaction(fn)`       | Run `fn` in a transaction (real on pg/sqlite, no-op on D1) |
 | `orm.batch(queries)`        | Run Kysely queries atomically (`D1.batch` on D1, a transaction elsewhere) |
-| `generateSql(schema, opts)` | Emit `CREATE TABLE` DDL from the schema               |
-| `diffSql(prev, next, opts)` | Emit `ALTER`/`CREATE`/`DROP` SQL between two schemas  |
-| `push(db, schema, opts)`    | Apply the schema diff to a live DB, journaling it     |
-| `schemaSnapshot(schema)`    | Normalize a schema into a JSON snapshot               |
+| `generateSql(schema, opts)` | Emit `CREATE TABLE` DDL from the schema (migration entry) |
+| `diffSql(prev, next, opts)` | Emit `ALTER`/`CREATE`/`DROP` SQL between two schemas (migration entry) |
+| `push(db, schema, opts)`    | Apply the schema diff to a live DB, journaling it (migration entry) |
+| `schemaSnapshot(schema)`    | Normalize a schema into a JSON snapshot (migration entry) |
 | `InferDatabase<S>`          | Derive the Kysely `Database` type from the schema     |
+
 | `InferDatabase<S>["model"]` | The row type of one model                             |
+
+`generateSql`, `diffSql`, `push`, `schemaSnapshot`, and `splitStatements` are imported from `@buujs/sati-orm/migration`, not from the package root.
 
 ## Performance
 

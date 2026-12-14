@@ -3,7 +3,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, defineTable, nextMigrationFile, one, readMigrationFolder, relations, writeMigrationFile } from "../src"
+import { combine, defineTable, one, relations } from "../src"
+import { nextMigrationFile, readMigrationFolder, writeMigrationFile } from "../src/migration"
 
 const dirs: string[] = []
 

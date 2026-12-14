@@ -2,7 +2,8 @@ import { DatabaseSync } from "node:sqlite"
 import { newDb } from "pg-mem"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, relations, defineTable, generateSql, many, one } from "../src"
+import { combine, relations, defineTable, many, one } from "../src"
+import { generateSql } from "../src/migration"
 
 // Proves the generated DDL actually runs on both SQL engines, not just that
 // the strings look right.

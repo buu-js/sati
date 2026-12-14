@@ -4,6 +4,7 @@ import { toSnakeCase } from "../column"
 import { columnSqlType, zodInfo } from "../column"
 import type {
   ColumnMeta,
+  ModelDef,
   OrmSchema,
   ReferentialAction,
   SqlDialect
@@ -36,9 +37,8 @@ interface Fk {
   onUpdate?: ReferentialAction
 }
 
-// Collects foreign keys from every model's relations. A relation declared on
-// the parent ("posts" on "user", from "id" to "user_id") is a foreign key on
-// the child table: post.user_id REFERENCES user(id).
+// A relation declared on the parent ("posts" on "user", from "id" to "user_id")
+// is a foreign key on the child table: post.user_id REFERENCES user(id).
 function collectFks(schema: OrmSchema): Fk[] {
   const fks: Fk[] = []
   for (const [table, model] of Object.entries(schema)) {
@@ -83,19 +83,9 @@ function topologicalOrder(tables: string[], fks: Fk[]): string[] {
   return [...order, ...tables.filter((t) => remaining.has(t))]
 }
 
-// The resolved database facts for one column, independent of how they are
-// rendered. Both the DDL generator and the schema snapshot derive from this,
-// so the two can never drift.
-interface ColumnShape {
-  type: string
-  autoIncrement: boolean
-  nullable: boolean
-  default?: string
-  unique: boolean
-  primaryKey: boolean
-}
-
-function columnShape(zodType: unknown, meta: ColumnMeta | undefined, dialect: SqlDialect): ColumnShape {
+// One resolved shape serves both the DDL generator and the schema snapshot, so
+// the two can never drift.
+function columnSnapshot(zodType: unknown, meta: ColumnMeta | undefined, dialect: SqlDialect): ColumnSnapshot {
   const info = zodInfo(zodType)
   const autoIncrement = meta?.autoIncrement === true
   // autoIncrement implies an integer type; serial/bigserial are rendered later.
@@ -113,20 +103,20 @@ function columnShape(zodType: unknown, meta: ColumnMeta | undefined, dialect: Sq
   }
 }
 
-function columnType(shape: ColumnShape, dialect: SqlDialect): string {
+function columnType(shape: ColumnSnapshot, dialect: SqlDialect): string {
   if (!shape.autoIncrement) return shape.type
   return dialect !== "postgres" ? "integer" : shape.type === "bigint" ? "bigserial" : "serial"
 }
 
 function renderColumn(
   name: string,
-  shape: ColumnShape,
+  shape: ColumnSnapshot,
   dialect: SqlDialect,
-  suppressInlinePk: boolean
+  hasCompositePk: boolean
 ): string {
   const parts: string[] = [`${quote(name)} ${columnType(shape, dialect)}`]
   if (!shape.nullable) parts.push("not null")
-  if (shape.primaryKey && !suppressInlinePk) parts.push("primary key")
+  if (shape.primaryKey && !hasCompositePk) parts.push("primary key")
   if (shape.unique) parts.push("unique")
   if (shape.default !== undefined) parts.push(`default ${shape.default}`)
   if (dialect !== "postgres" && shape.autoIncrement) parts.push("autoincrement")
@@ -139,21 +129,14 @@ function fkAction(onDelete?: ReferentialAction, onUpdate?: ReferentialAction): s
   return `${del}${upd}`
 }
 
-function createIndex(
-  table: string,
-  columns: readonly string[],
-  name: string | undefined,
-  unique: boolean,
-  expression?: string,
-  where?: string
-): string {
-  const idx = name ?? indexName(table, columns, expression)
-  const cols = columns.map(toSnakeCase).map(quote)
-  if (expression) cols.push(expression)
+function createIndex(table: string, idx: IndexSnapshot): string {
+  const name = idx.name ?? indexName(table, idx.columns, idx.expression)
+  const cols = idx.columns.map(toSnakeCase).map(quote)
+  if (idx.expression) cols.push(idx.expression)
   const parts = [
-    `create ${unique ? "unique " : ""}index ${quote(idx)} on ${quote(table)} (${cols.join(", ")})`
+    `create ${idx.unique ? "unique " : ""}index ${quote(name)} on ${quote(table)} (${cols.join(", ")})`
   ]
-  if (where) parts.push(`where ${where}`)
+  if (idx.where) parts.push(`where ${idx.where}`)
   return parts.join(" ")
 }
 
@@ -241,8 +224,7 @@ function indexName(table: string, columns: readonly string[], expression?: strin
   return `${table}_${base}_idx`
 }
 
-function resolveIndexes(schema: OrmSchema, table: string): IndexSnapshot[] {
-  const model = schema[table]
+function resolveIndexes(model: ModelDef, table: string): IndexSnapshot[] {
   const out: IndexSnapshot[] = []
   if (model.columnsMeta) {
     for (const [column, meta] of Object.entries(model.columnsMeta)) {
@@ -281,33 +263,41 @@ export function schemaSnapshot<const S extends OrmSchema>(
   for (const [table, model] of Object.entries(schema)) {
     const columns: Record<string, ColumnSnapshot> = {}
     for (const [name, zodType] of Object.entries(model.columns)) {
-      columns[toSnakeCase(name)] = columnShape(zodType, model.columnsMeta?.[name], dialect)
+      columns[toSnakeCase(name)] = columnSnapshot(zodType, model.columnsMeta?.[name], dialect)
     }
     out[table] = {
       columns,
       primaryKey: model.primaryKey ? model.primaryKey.map(toSnakeCase) : [],
-      indexes: resolveIndexes(schema, table),
+      indexes: resolveIndexes(model, table),
       checks: (model.checks ?? []).map((c) => ({ name: c.name, expr: c.expr })),
+      // a snapshot table carries the FKs declared on it, as the child
       fks: fks
         .filter((f) => f.table === table)
-        .map(({ column, refTable, refColumn, onDelete, onUpdate }) => ({
-          column,
-          refTable,
-          refColumn,
-          onDelete,
-          onUpdate
-        }))
+        .map(({ table: _t, ...fk }) => fk)
     }
   }
   return out
 }
 
+
 function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-// ALTER a column whose resolved shape changed. Postgres supports all of these;
-// SQLite cannot ALTER a column's type or nullability, so those throw.
+// SQLite cannot ALTER a column's type, nullability, or default in place.
+function requirePostgres(
+  dialect: SqlDialect,
+  table: string,
+  column: string,
+  what: string
+): void {
+  if (dialect === "postgres") return
+  throw new Error(
+    `${what} of "${table}"."${column}" requires a table rebuild on ${dialect}; not auto-generated`
+  )
+}
+
+// ALTER a column whose resolved shape changed.
 function alterColumnStatements(
   table: string,
   column: string,
@@ -320,31 +310,19 @@ function alterColumnStatements(
   const t = quote(table)
 
   if (prev.type !== next.type || prev.autoIncrement !== next.autoIncrement) {
-    if (dialect !== "postgres") {
-      throw new Error(
-        `altering the type of "${table}"."${column}" requires a table rebuild on ${dialect}; not auto-generated`
-      )
-    }
+    requirePostgres(dialect, table, column, "altering the type")
     out.push(`alter table ${t} alter column ${name} type ${columnType(next, dialect)}`)
   }
 
   if (prev.nullable !== next.nullable) {
-    if (dialect !== "postgres") {
-      throw new Error(
-        `changing nullability of "${table}"."${column}" requires a table rebuild on ${dialect}; not auto-generated`
-      )
-    }
+    requirePostgres(dialect, table, column, "changing nullability")
     out.push(
       `alter table ${t} alter column ${name} ${next.nullable ? "drop not null" : "set not null"}`
     )
   }
 
   if (prev.default !== next.default) {
-    if (dialect !== "postgres") {
-      throw new Error(
-        `changing the default of "${table}"."${column}" requires a table rebuild on ${dialect}; not auto-generated`
-      )
-    }
+    requirePostgres(dialect, table, column, "changing the default")
     out.push(
       next.default === undefined
         ? `alter table ${t} alter column ${name} drop default`
@@ -410,10 +388,10 @@ function diffTable(
   for (const idx of next.indexes) {
     const p = prev.indexes.find((i) => i.name === idx.name)
     if (!p) {
-      out.push(createIndex(table, idx.columns, idx.name, idx.unique, idx.expression, idx.where))
+      out.push(createIndex(table, idx))
     } else if (!same(p, idx)) {
       out.push(`drop index ${quote(idx.name)}`)
-      out.push(createIndex(table, idx.columns, idx.name, idx.unique, idx.expression, idx.where))
+      out.push(createIndex(table, idx))
     }
   }
   for (const idx of prev.indexes) {
@@ -449,10 +427,7 @@ function diffTable(
   // foreign keys: added, removed
   for (const fk of next.fks) {
     if (!prev.fks.some((f) => same(f, fk))) {
-      out.push(
-        `alter table ${t} add constraint ${quote(`${table}_${fk.column}_fkey`)} ` +
-          `foreign key (${quote(fk.column)}) references ${quote(fk.refTable)} (${quote(fk.refColumn)})${fkAction(fk.onDelete, fk.onUpdate)}`
-      )
+      out.push(alterAddFk({ ...fk, table }))
     }
   }
   for (const fk of prev.fks) {
@@ -484,7 +459,7 @@ function createTableFromSnapshot(table: string, snap: TableSnapshot, dialect: Sq
   }
   const out = [`create table ${quote(table)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n)`]
   for (const idx of snap.indexes) {
-    out.push(createIndex(table, idx.columns, idx.name, idx.unique, idx.expression, idx.where))
+    out.push(createIndex(table, idx))
   }
   return out
 }
@@ -532,29 +507,24 @@ export function diffSql(
   const newTables = Object.keys(n).filter((t) => !(t in p))
   const ordered = topologicalOrder(newTables, snapshotFks(n))
   const pos = new Map(ordered.map((t, i) => [t, i] as const))
+  // postgres inlines only FKs to tables that already exist (prev) or were
+  // created earlier in this batch; sqlite inlines all (forward refs allowed).
+  const inlines = (table: string, fk: FkSnapshot): boolean =>
+    dialect !== "postgres" ||
+    fk.refTable in p ||
+    (pos.get(fk.refTable) ?? Infinity) < (pos.get(table) ?? Infinity)
 
   for (const table of ordered) {
     const snap = n[table]
-    // postgres inlines only FKs to tables that already exist (prev) or were
-    // created earlier in this batch; sqlite inlines all (forward refs allowed).
-    const inlineFks = snap.fks.filter(
-      (fk) =>
-        dialect !== "postgres" ||
-        fk.refTable in p ||
-        (pos.get(fk.refTable) ?? Infinity) < (pos.get(table) ?? Infinity)
-    )
+    const inlineFks = snap.fks.filter((fk) => inlines(table, fk))
     statements.push(...createTableFromSnapshot(table, { ...snap, fks: inlineFks }, dialect))
   }
 
-  // cyclic FKs among new tables on postgres: the referenced table comes later,
-  // so add them after every CREATE TABLE.
-  if (dialect === "postgres") {
-    for (const table of ordered) {
-      for (const fk of n[table].fks) {
-        const refIsNew = !(fk.refTable in p)
-        const refLater = (pos.get(fk.refTable) ?? Infinity) >= (pos.get(table) ?? Infinity)
-        if (refIsNew && refLater) statements.push(alterAddFk({ ...fk, table }))
-      }
+  // the rest cannot be inlined: the referenced table does not exist yet, so
+  // postgres must add them after every CREATE TABLE.
+  for (const table of ordered) {
+    for (const fk of n[table].fks) {
+      if (!inlines(table, fk)) statements.push(alterAddFk({ ...fk, table }))
     }
   }
 
@@ -619,16 +589,24 @@ export async function push<const S extends OrmSchema>(
 
   const sqlString = diffSql(prev, next, options)
   const statements = splitStatements(sqlString)
+  const snapshot = JSON.stringify(next)
 
-  for (const stmt of statements) {
-    await sql.raw(stmt).execute(db)
+  // DDL and the journal row commit together, so a failure half-way leaves the
+  // database at the previous schema instead of a partial one.
+  const apply = async (executor: Kysely<any>) => {
+    for (const stmt of statements) {
+      await sql.raw(stmt).execute(executor)
+    }
+    await executor
+      .insertInto(SNAPSHOT_TABLE)
+      .values({ id: 1, snapshot })
+      .onConflict((oc) => oc.columns(["id"]).doUpdateSet({ snapshot }))
+      .execute()
   }
 
-  await db
-    .insertInto(SNAPSHOT_TABLE)
-    .values({ id: 1, snapshot: JSON.stringify(next) })
-    .onConflict((oc) => oc.columns(["id"]).doUpdateSet({ snapshot: JSON.stringify(next) }))
-    .execute()
+  // shortcut: D1 has no DDL transaction; each statement commits on its own.
+  if ((options?.dialect ?? "postgres") === "d1") await apply(db)
+  else await db.transaction().execute(apply)
 
   return statements
 }

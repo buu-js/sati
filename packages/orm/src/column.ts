@@ -1,6 +1,5 @@
 import type { SqlDialect } from "./schema"
 
-
 // Maps zod column schemas to SQL type names. Shared by the DDL generator
 // (`sql.ts`) and the array operators in `where.ts`, so the two never drift.
 
@@ -105,6 +104,22 @@ export function zodInfo(zodType: unknown): ZodInfo {
   return { kind: "unknown", isInt: false, isUuid: false, nullable }
 }
 
+/**
+ * Runtime kind of a column, cached per zod schema object. `zodInfo` walks zod's
+ * internals; rows and writes only need the kind, once per column, ever.
+ */
+const kindCache = new WeakMap<object, ZodKind>()
+
+function kindOf(zodType: unknown): ZodKind {
+  if (zodType === null || typeof zodType !== "object") return "unknown"
+  let kind = kindCache.get(zodType)
+  if (kind === undefined) {
+    kind = zodInfo(zodType).kind
+    kindCache.set(zodType, kind)
+  }
+  return kind
+}
+
 function scalarSqlType(info: ZodInfo, dialect: SqlDialect): string {
   if (dialect === "postgres") {
     switch (info.kind) {
@@ -152,44 +167,31 @@ export function columnSqlType(zodType: unknown, dialect: SqlDialect, override?: 
   return scalarSqlType(info, dialect)
 }
 
-
-/** camelCase -> snake_case, idempotent so re-applying is a no-op. */
-export function toSnakeCase(key: string): string {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-    .toLowerCase()
-}
-
 /** True when date columns store integer milliseconds instead of timestamptz. */
 export function isSqliteLike(dialect: SqlDialect): boolean {
   return dialect === "sqlite" || dialect === "d1"
 }
 
-/** Maps a payload's keys to physical (snake_case) column names; values untouched. */
-export function toPhysicalInput(data: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(data)) out[toSnakeCase(key)] = value
-  return out
+// camelCase -> snake_case, memoized: the same handful of column names is
+// mapped on every row of every query.
+const snakeCache = new Map<string, string>()
+
+/** camelCase -> snake_case, idempotent so re-applying is a no-op. */
+export function toSnakeCase(key: string): string {
+  let value = snakeCache.get(key)
+  if (value === undefined) {
+    value = key
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+      .toLowerCase()
+    // bounded: keys come from schemas, but a caller-built key must not leak.
+    if (snakeCache.size < 10_000) snakeCache.set(key, value)
+  }
+  return value
 }
 
-/**
- * Builds a TS-shaped row from a physical row by iterating the schema's TS keys.
- * snake -> camel is not reversible, so the DB row's keys are never trusted.
- */
-export function deserializeRow(
-  row: Record<string, unknown>,
-  tsKeys: readonly string[]
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  // A CamelCasePlugin on the caller's Kysely instance already hands back TS keys.
-  for (const tsKey of tsKeys) out[tsKey] = tsKey in row ? row[tsKey] : row[toSnakeCase(tsKey)]
-  return out
-}
-
-/** Date -> integer ms, boolean -> 0/1, on sqlite/d1 columns; null/undefined passthrough. */
-export function serializeValueForColumn(zodType: unknown, value: unknown): unknown {
-  const kind = zodInfo(zodType).kind
+/** TS key -> value in the engine's storage form (sqlite/d1 only). */
+function encodeValue(kind: ZodKind, value: unknown): unknown {
   if (kind === "date" && value instanceof Date) return value.getTime()
   if (kind === "boolean" && typeof value === "boolean") return value ? 1 : 0
   // sqlite/d1 have no array or json column; both are JSON text.
@@ -198,9 +200,8 @@ export function serializeValueForColumn(zodType: unknown, value: unknown): unkno
   return value
 }
 
-/** Integer ms -> Date, 0/1 -> boolean, on sqlite/d1 columns; null passthrough. */
-export function deserializeValueForColumn(zodType: unknown, value: unknown): unknown {
-  const kind = zodInfo(zodType).kind
+/** Stored value -> TS value (sqlite/d1 only). */
+function decodeValue(kind: ZodKind, value: unknown): unknown {
   if (kind === "date" && typeof value === "number") return new Date(value)
   if (kind === "boolean" && typeof value === "number") return value === 1
   if ((kind === "array" || kind === "json") && typeof value === "string") {
@@ -213,30 +214,71 @@ export function deserializeValueForColumn(zodType: unknown, value: unknown): unk
   return value
 }
 
-/** Maps a write payload to physical form, serializing Dates on sqlite/d1. */
-export function serializeRow(
-  columns: Record<string, unknown>,
-  dialect: SqlDialect,
-  data: Record<string, unknown>
-): Record<string, unknown> {
-  const out = toPhysicalInput(data)
-  if (!isSqliteLike(dialect)) return out
-  for (const [tsKey, value] of Object.entries(data)) {
-    const zodType = columns[tsKey]
-    if (zodType) out[toSnakeCase(tsKey)] = serializeValueForColumn(zodType, value)
-  }
-  return out
+/** Serializes one column value for sqlite/d1; null/undefined pass through. */
+export function serializeValueForColumn(zodType: unknown, value: unknown): unknown {
+  return encodeValue(kindOf(zodType), value)
 }
 
-/** Maps a physical row to TS keys, converting Dates on sqlite/d1. */
-export function deserializeRowFull(
-  columns: Record<string, unknown>,
-  dialect: SqlDialect,
-  row: Record<string, unknown>
-): Record<string, unknown> {
-  const tsKeys = Object.keys(columns)
-  const out = deserializeRow(row, tsKeys)
-  if (!isSqliteLike(dialect)) return out
-  for (const tsKey of tsKeys) out[tsKey] = deserializeValueForColumn(columns[tsKey], out[tsKey])
-  return out
+/** Converts a whole row between TS shape and engine storage for one table. */
+export interface TableCodec {
+  /** Write payload (camelCase, TS values) -> physical row. */
+  encode(data: Record<string, unknown>): Record<string, unknown>
+  /** Physical row -> TS-shaped row. */
+  decode(row: Record<string, unknown>): Record<string, unknown>
+}
+
+interface ColumnPlan {
+  tsKey: string
+  physical: string
+  kind: ZodKind
+}
+
+const DIALECTS: readonly SqlDialect[] = ["postgres", "sqlite", "d1"]
+const codecCache = new WeakMap<object, Array<TableCodec | undefined>>()
+
+function buildCodec(columns: Record<string, unknown>, dialect: SqlDialect): TableCodec {
+  const sqliteLike = isSqliteLike(dialect)
+  const plans: ColumnPlan[] = Object.keys(columns).map((tsKey) => ({
+    tsKey,
+    physical: toSnakeCase(tsKey),
+    kind: kindOf(columns[tsKey])
+  }))
+  const byKey = new Map(plans.map((p) => [p.tsKey, p]))
+
+  return {
+    encode(data) {
+      const out: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(data)) {
+        const plan = byKey.get(key)
+        if (plan) out[plan.physical] = sqliteLike ? encodeValue(plan.kind, value) : value
+        else out[toSnakeCase(key)] = value
+      }
+      return out
+    },
+    decode(row) {
+      const out: Record<string, unknown> = {}
+      for (const plan of plans) {
+        // A CamelCasePlugin on the caller's Kysely instance already hands back TS keys.
+        const value = plan.tsKey in row ? row[plan.tsKey] : row[plan.physical]
+        out[plan.tsKey] = sqliteLike ? decodeValue(plan.kind, value) : value
+      }
+      return out
+    }
+  }
+}
+
+/** Row codec for one table and dialect, built once and reused for every row. */
+export function rowCodec(columns: Record<string, unknown>, dialect: SqlDialect): TableCodec {
+  let slot = codecCache.get(columns)
+  if (slot === undefined) {
+    slot = []
+    codecCache.set(columns, slot)
+  }
+  const i = DIALECTS.indexOf(dialect)
+  let codec = slot[i]
+  if (codec === undefined) {
+    codec = buildCodec(columns, dialect)
+    slot[i] = codec
+  }
+  return codec
 }

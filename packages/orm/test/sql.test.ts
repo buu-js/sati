@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, relations, defineTable, generateSql, many, one } from "../src"
+import { combine, relations, defineTable, many, one } from "../src"
+import { generateSql } from "../src/migration"
 
 const user = defineTable({
   columns: {

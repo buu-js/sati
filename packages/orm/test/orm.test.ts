@@ -121,6 +121,19 @@ describe("findMany", () => {
     expect(rows).toHaveLength(2)
   })
 
+  it("negates a single filter and a list of filters", async () => {
+    const single = await orm.user.findMany({ where: { NOT: { id: 1 } } })
+    expect(single.map((u) => u.name)).toEqual(["bob"])
+
+    // a list means NOT (a AND b), so alice is excluded and bob survives
+    const list = await orm.user.findMany({ where: { NOT: [{ name: "alice" }, { id: 1 }] } })
+    expect(list.map((u) => u.name)).toEqual(["bob"])
+    const explicit = await orm.user.findMany({
+      where: { NOT: { AND: [{ name: "alice" }, { id: 1 }] } }
+    })
+    expect(list).toEqual(explicit)
+  })
+
   it("applies select and limit", async () => {
     const rows = await orm.user.findMany({ select: { name: true }, limit: 1 })
     expect(rows).toHaveLength(1)

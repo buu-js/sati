@@ -1,5 +1,7 @@
 # Migrations
 
+Everything on this page is imported from `@buujs/sati-orm/migration`. None of it is exported from the package root, so a D1 or Workers bundle never pulls `node:fs`.
+
 Three tools cover the full lifecycle: `generateSql` (fresh DDL), `diffSql`/`push` (schema evolution), and the `.sql` file bridge (drizzle-kit replacement for production applies).
 
 ## Generate fresh DDL
@@ -7,7 +9,8 @@ Three tools cover the full lifecycle: `generateSql` (fresh DDL), `diffSql`/`push
 `generateSql(schema, { dialect })` emits `CREATE TABLE` statements, with indexes and foreign keys, from the schema.
 
 ```ts
-import { combine, defineTable, generateSql, many, relations } from "@buujs/sati-orm"
+import { combine, defineTable, many, relations } from "@buujs/sati-orm"
+import { generateSql } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const user = defineTable({
@@ -31,7 +34,8 @@ Foreign keys come from relations. A relation declared on the parent (`from: "id"
 `diffSql(prev, next)` emits the `CREATE`/`ALTER`/`DROP` statements that turn one schema into another. `push(db, schema)` applies that diff to a live database and journals it.
 
 ```ts
-import { combine, defineTable, diffSql, push } from "@buujs/sati-orm"
+import { combine, defineTable } from "@buujs/sati-orm"
+import { diffSql, push } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const v1 = combine({
@@ -77,7 +81,8 @@ SQLite cannot alter a column's type, nullability, or default in place, so those 
 For production applies you usually want migration files on disk, applied by a tool like Wrangler D1. The bridge writes ordered `.sql` files plus a JSON snapshot beside each. No drizzle-kit `meta/` files, no `--> statement-breakpoint`.
 
 ```ts
-import { combine, defineTable, nextMigrationFile, writeMigrationFile } from "@buujs/sati-orm"
+import { combine, defineTable } from "@buujs/sati-orm"
+import { nextMigrationFile, writeMigrationFile } from "@buujs/sati-orm/migration"
 import { z } from "zod"
 
 const user = defineTable({

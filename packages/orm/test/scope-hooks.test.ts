@@ -2,6 +2,7 @@ import { Kysely, SqliteDialect } from "kysely"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { combine, createOrm, defineTable } from "../src"
+import { scopeOf } from "../src/runtime/model/where"
 import { sqliteShim } from "./sqlite-shim"
 
 const note = defineTable({
@@ -16,6 +17,18 @@ const audit = defineTable({
 const schema = combine({ note, audit })
 
 let db: Kysely<any>
+
+it("resolves the scoped column set once per table", () => {
+  const scope = { orgId: "o1", unrelated: "x" }
+  const ctx = { db, schema, table: "note", softDelete: false, dialect: "sqlite", scope } as const
+  const first = scopeOf(ctx)
+  expect(first).toEqual({ orgId: "o1" })
+  // cached: the same scope and table hand back the same object
+  expect(scopeOf({ ...ctx })).toBe(first)
+  expect(scopeOf({ ...ctx, scope: { orgId: "o2" } })).toEqual({ orgId: "o2" })
+  // audit has no org column, so the whole scope is ignored
+  expect(scopeOf({ ...ctx, table: "audit" })).toBeUndefined()
+})
 
 beforeAll(async () => {
   db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqliteShim(":memory:") }) })
@@ -163,5 +176,13 @@ describe("withScope", () => {
     const all = await base.note.findMany({})
     expect(all.some((r) => r.orgId === "wa")).toBe(true)
     expect(all.some((r) => r.orgId === "wb")).toBe(true)
+  })
+})
+
+describe("upsert scope", () => {
+  it("stamps the scope tenant on insert", async () => {
+    const orm = createOrm(db, schema, { dialect: "sqlite", scope: { orgId: "a" } })
+    await orm.note.upsert({ on: "id", data: { id: 90, body: "stamped" } })
+    expect(await orm.note.findOne({ where: { id: 90 } })).toMatchObject({ id: 90, orgId: "a" })
   })
 })

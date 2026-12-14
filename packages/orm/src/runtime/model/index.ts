@@ -1,7 +1,7 @@
 import { sql } from "kysely"
 import type { CompiledQuery, Compilable } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
-import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "../../column"
+import { toSnakeCase, rowCodec, serializeValueForColumn, isSqliteLike } from "../../column"
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
 import { applyWhere, scopeOf, scopePredicate } from "./where"
@@ -140,13 +140,8 @@ async function finishWrite(
   if (ctx.hooks?.afterWrite) {
     await ctx.hooks.afterWrite({ ...context, rows: mainRows })
   }
-  return mainRows.map((row) =>
-    deserializeRowFull(
-      ctx.schema[ctx.table].columns as Record<string, unknown>,
-      ctx.dialect,
-      row as Record<string, unknown>
-    )
-  )
+  const decode = rowCodec(ctx.schema[ctx.table].columns as Record<string, unknown>, ctx.dialect).decode
+  return mainRows.map((row) => decode(row as Record<string, unknown>))
 }
 
 interface ExecutableWrite extends Compilable {
@@ -175,7 +170,7 @@ async function executeRows(statement: BatchItem): Promise<unknown[]> {
 }
 
 /** Overlays the scope onto scalar values, so tenant columns are always stamped. */
-function scopedScalars(ctx: ModelCtx, scalars: Record<string, unknown>): Record<string, unknown> {
+function scopedValues(ctx: ModelCtx, scalars: Record<string, unknown>): Record<string, unknown> {
   const scope = scopeOf(ctx)
   return scope ? { ...scalars, ...scope } : scalars
 }
@@ -189,7 +184,7 @@ async function insertRow(
   const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
   const builder = ctx.db
     .insertInto(ctx.table)
-    .values(serializeRow(cols, ctx.dialect, scopedScalars(ctx, scalars)) as never)
+    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, scalars)) as never)
     .returningAll()
   const [row] = await finishWrite(ctx, "create", scalars, builder, undefined, meta)
   return row
@@ -198,14 +193,15 @@ async function insertRow(
 /** Inserts several rows through the write pipeline (nested `createMany`). */
 async function insertRows(
   ctx: ModelCtx,
-  rows: Record<string, unknown>[],
+  rows: readonly Record<string, unknown>[],
   meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>[]> {
   if (rows.length === 0) return []
   const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const encode = rowCodec(cols, ctx.dialect).encode
   const builder = ctx.db
     .insertInto(ctx.table)
-    .values(rows.map((r) => serializeRow(cols, ctx.dialect, scopedScalars(ctx, r))) as never)
+    .values(rows.map((r) => encode(scopedValues(ctx, r))) as never)
     .returningAll()
   return finishWrite(ctx, "createMany", rows, builder, undefined, meta)
 }
@@ -307,33 +303,33 @@ async function insertNested(
     }
 
     const physicalTo = toSnakeCase(rel.to)
-    if (arg.disconnectAll === true) {
+    // `disconnectAll` and a boolean `disconnect` both clear every child of this parent.
+    if (arg.disconnectAll === true || arg.disconnect === true) {
       await db
         .updateTable(rel.table)
         .set({ [physicalTo]: null } as never)
         .where(physicalTo, "=", row[rel.from])
         .execute()
     } else if (arg.disconnect !== undefined) {
-      if (typeof arg.disconnect === "boolean") {
-        // to-one: clear the single connected child
-        await db
-          .updateTable(rel.table)
-          .set({ [physicalTo]: null } as never)
-          .where(physicalTo, "=", row[rel.from])
-          .execute()
-      } else {
-        const disconnects = (
-          Array.isArray(arg.disconnect) ? arg.disconnect : [arg.disconnect]
-        ) as any[]
-        for (const where of disconnects) {
-          let qb: any = db.updateTable(rel.table).set({ [physicalTo]: null } as never)
-          qb = applyWhere(qb, where as never, childCtx)
-          await qb.execute()
-        }
+      const disconnects = (
+        Array.isArray(arg.disconnect) ? arg.disconnect : [arg.disconnect]
+      ) as any[]
+      for (const where of disconnects) {
+        let qb: any = db.updateTable(rel.table).set({ [physicalTo]: null } as never)
+        qb = applyWhere(qb, where as never, childCtx)
+        await qb.execute()
       }
     }
   }
   return row
+}
+
+function requireSoftDelete(ctx: ModelCtx, operation: "remove" | "restore"): void {
+  if (!ctx.softDelete) {
+    throw new Error(
+      `${operation}() requires soft delete: defineTable({ ..., softDelete: false }) disabled it`
+    )
+  }
 }
 
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
@@ -343,13 +339,8 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
   const filterActive = (qb: any) =>
     softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
   const columns = schema[table].columns as Record<string, unknown>
-  // Scope stamps the tenant columns; scope wins over whatever the caller passed.
-  const scopedValues = (data: Record<string, unknown>): Record<string, unknown> => {
-    const scope = scopeOf(ctx)
-    return scope ? { ...data, ...scope } : data
-  }
-  const writeInput = (data: Record<string, unknown>) =>
-    serializeRow(columns, ctx.dialect, scopedValues(data))
+  // built once per model: the hot path must not walk zod internals per row.
+  const { encode: writeInput } = rowCodec(columns, ctx.dialect)
 
   return {
     findMany: async (args?: FindManyArgs<S, T>) => {
@@ -384,12 +375,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     create: async ({ data, meta }: CreateArgs<S, T>) => {
       const nested = relationKeysIn(data, schema[table]?.relations)
       if (nested.size === 0) {
-        const builder = db
-          .insertInto(table)
-          .values(writeInput(data as Record<string, unknown>) as never)
-          .returningAll()
-        const [row] = await finishWrite(ctx, "create", data, builder, undefined, meta)
-        return row as never
+        return (await insertRow(ctx, data as Record<string, unknown>, meta)) as never
       }
 
       // D1 has no interactive transactions; nested writes run without one.
@@ -407,11 +393,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       })) as never
     },
     createMany: async ({ data, meta }: CreateManyArgs<S, T>) => {
-      const builder = db
-        .insertInto(table)
-        .values(data.map((d) => writeInput(d as Record<string, unknown>)) as never)
-        .returningAll()
-      return (await finishWrite(ctx, "createMany", data, builder, undefined, meta)) as never
+      return (await insertRows(ctx, data as readonly Record<string, unknown>[], meta)) as never
     },
     update: async ({ where, data, meta }: UpdateArgs<S, T>) => {
       let qb: any = db.updateTable(table).set(buildUpdateSet(ctx, data as Record<string, unknown>))
@@ -428,7 +410,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       const scope = scopeOf(ctx)
       const builder = db
         .insertInto(table)
-        .values(writeInput(data as Record<string, unknown>) as never)
+        .values(writeInput(scopedValues(ctx, data as Record<string, unknown>)) as never)
         .onConflict((oc: any) => {
           const apply = oc.columns(onCols).doUpdateSet(updateSet)
           return scope ? apply.where((eb: any) => scopePredicate(eb, ctx)) : apply
@@ -438,11 +420,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       return row as never
     },
     remove: async ({ where, meta }: DeleteArgs<S, T>) => {
-      if (!softDelete) {
-        throw new Error(
-          `remove() requires soft delete: defineTable({ ..., softDelete: false }) disabled it`
-        )
-      }
+      requireSoftDelete(ctx, "remove")
       let qb: any = db.updateTable(table).set({
         [toSnakeCase(SOFT_DELETE_COLUMN)]: isSqliteLike(ctx.dialect)
           ? serializeValueForColumn(schema[table].columns[SOFT_DELETE_COLUMN], new Date())
@@ -454,11 +432,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       return rows as never
     },
     restore: async ({ where, meta }: DeleteArgs<S, T>) => {
-      if (!softDelete) {
-        throw new Error(
-          `restore() requires soft delete: defineTable({ ..., softDelete: false }) disabled it`
-        )
-      }
+      requireSoftDelete(ctx, "restore")
       let qb: any = db.updateTable(table).set({ [toSnakeCase(SOFT_DELETE_COLUMN)]: null } as never)
       qb = applyWhere(qb, where as never, ctx)
       qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is not", null)

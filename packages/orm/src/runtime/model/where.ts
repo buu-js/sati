@@ -74,8 +74,9 @@ function applyOp(
   const sqliteLike = dialect === "sqlite" || dialect === "d1"
   const serialize = (v: unknown): unknown =>
     sqliteLike && zodType ? serializeValueForColumn(zodType, v) : v
+  // an array op serializes each element, not the array itself
   const serializeEach = (v: unknown): unknown =>
-    sqliteLike && zodType && Array.isArray(v) ? v.map((x) => serializeValueForColumn(zodType, x)) : serialize(v)
+    Array.isArray(v) ? v.map(serialize) : serialize(v)
   switch (op) {
     case "equals":
       // `= null` never matches in SQL; a null filter means IS NULL.
@@ -179,7 +180,9 @@ function whereExpr(
       const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
       parts.push(eb.or(list.map((w) => whereExpr(eb, w, ctx))))
     } else if (key === "NOT") {
-      parts.push(eb.not(whereExpr(eb, value as Record<string, unknown>, ctx)))
+      // an array negates the conjunction, the same shape as an explicit AND
+      const list = (Array.isArray(value) ? value : [value]) as Record<string, unknown>[]
+      parts.push(eb.not(eb.and(list.map((w) => whereExpr(eb, w, ctx)))))
     } else if (isRelationFilter(ctx, key, value)) {
       parts.push(relationFilterExpr(eb, ctx, key, value))
     } else if (isFilterOps(value)) {
@@ -197,17 +200,50 @@ function whereExpr(
   return eb.and(parts)
 }
 
-/** Scope entries whose keys the table declares; the rest are ignored. */
+function filterScope(
+  scope: Record<string, unknown>,
+  columns: Record<string, unknown>
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(scope)) {
+    if (columns[key] !== undefined) out[key] = value
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
+// The answer only depends on (scope, schema, table), and insert paths ask for
+// it once per row, so cache it instead of rebuilding the object each time.
+const scopeCache = new WeakMap<
+  object,
+  WeakMap<object, Map<string, Record<string, unknown> | null>>
+>()
+
+/**
+ * Scope entries whose keys the table declares; the rest are ignored. The
+ * returned object is shared and must be treated as read-only.
+ */
 export function scopeOf(ctx: ModelCtx): Record<string, unknown> | undefined {
   const scope = ctx.scope
   if (!scope) return undefined
   const columns = ctx.schema[ctx.table]?.columns as Record<string, unknown> | undefined
   if (!columns) return undefined
-  const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(scope)) {
-    if (columns[key] !== undefined) out[key] = value
+
+  let bySchema = scopeCache.get(scope)
+  if (!bySchema) {
+    bySchema = new WeakMap()
+    scopeCache.set(scope, bySchema)
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  let byTable = bySchema.get(ctx.schema)
+  if (!byTable) {
+    byTable = new Map()
+    bySchema.set(ctx.schema, byTable)
+  }
+  let filtered = byTable.get(ctx.table)
+  if (filtered === undefined) {
+    filtered = filterScope(scope, columns)
+    byTable.set(ctx.table, filtered)
+  }
+  return filtered ?? undefined
 }
 
 /** The scope as a SQL predicate, for guards that need a raw expression. */

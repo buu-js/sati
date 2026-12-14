@@ -72,9 +72,11 @@ Three things shape the whole API. Read these once and the rest follows.
 | `combine(tables)` | Assemble tables into a schema; validates cross-table relations |
 | `createOrm(db, schema, opts)` | Build the ORM: models, `transaction`, `batch`, `zod`, `db` |
 | `createZodSchema(schema)` | Emit a `z.object` per model |
-| `generateSql(schema, opts)` | Emit `CREATE TABLE` DDL from the schema |
-| `diffSql(prev, next, opts)` | Emit `ALTER`/`CREATE`/`DROP` SQL between two schemas |
-| `push(db, schema, opts)` | Apply the schema diff to a live DB, journaling it |
-| `schemaSnapshot(schema)` | Normalize a schema into a JSON snapshot |
-| `nextMigrationFile` / `writeMigrationFile` | Write ordered `.sql` migration files |
+| `generateSql(schema, opts)` | Emit `CREATE TABLE` DDL from the schema (migration entry) |
+| `diffSql(prev, next, opts)` | Emit `ALTER`/`CREATE`/`DROP` SQL between two schemas (migration entry) |
+| `push(db, schema, opts)` | Apply the schema diff to a live DB, journaling it (migration entry) |
+| `schemaSnapshot(schema)` | Normalize a schema into a JSON snapshot (migration entry) |
+| `nextMigrationFile` / `writeMigrationFile` | Write ordered `.sql` migration files (migration entry) |
 | `InferDatabase<S>` | Derive the Kysely `Database` type from the schema |
+
+Rows marked "migration entry" are imported from `@buujs/sati-orm/migration`. The package root no longer exports them, so a D1 or Workers bundle stays free of `node:fs`.

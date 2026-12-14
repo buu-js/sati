@@ -1,9 +1,10 @@
-import { Kysely, PostgresDialect, SqliteDialect } from "kysely"
+import { Kysely, PostgresDialect, SqliteDialect, sql } from "kysely"
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite"
 import { newDb } from "pg-mem"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
-import { combine, defineTable, diffSql, generateSql, push, schemaSnapshot } from "../src"
+import { combine, defineTable } from "../src"
+import { diffSql, generateSql, push, schemaSnapshot, splitStatements } from "../src/migration"
 
 // node:sqlite's StatementSync lacks the `reader` flag Kysely's SqliteDriver
 // uses to route reads vs writes. This shim infers it from the SQL.
@@ -145,6 +146,32 @@ describe("push", () => {
     const applied2 = await push(db, next, { dialect: "sqlite" })
     expect(applied2.some((s) => s.includes('add column "email"'))).toBe(true)
     expect(await push(db, next, { dialect: "sqlite" })).toEqual([])
+  })
+
+  it("rolls back the whole migration when one statement fails", async () => {
+    const db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqliteShim(":memory:") }) })
+    // "a" is created first; "b" fails on an invalid default expression.
+    const bad = {
+      a: { columns: { id: z.number().int() }, columnsMeta: { id: { primaryKey: true } } },
+      b: {
+        columns: { id: z.number().int(), broken: z.string() },
+        columnsMeta: { broken: { default: "not a function()" } }
+      }
+    }
+
+    // "a" must actually be applied before "b" fails, otherwise this proves nothing
+    const ordered = splitStatements(diffSql({}, bad, { dialect: "sqlite" }))
+    expect(ordered[0]).toContain('create table "a"')
+    expect(ordered[1]).toContain('create table "b"')
+
+    await expect(push(db, bad, { dialect: "sqlite" })).rejects.toThrow()
+
+    // the first CREATE TABLE rolled back with the failing unit
+    const tables = await sql<{ name: string }>`select name from sqlite_master where name = 'a'`.execute(db)
+    expect(tables.rows).toEqual([])
+    // the journal row is part of the same unit, so nothing was recorded
+    const journal = await sql<{ id: number }>`select id from "_sati_schema"`.execute(db)
+    expect(journal.rows).toEqual([])
   })
 
   it("push changes a column type on postgres", async () => {

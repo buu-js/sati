@@ -2,7 +2,14 @@ import { z } from "zod"
 import type { OrmSchema, TableName } from "../schema"
 import type { ZodOf } from "../types"
 
+// Built once per schema: `withScope`/`transaction` build a new orm per request,
+// and rebuilding every z.object on that path is pure waste.
+const zodCache = new WeakMap<object, unknown>()
+
 export function createZodSchema<const S extends OrmSchema>(schema: S): ZodOf<S> {
+  const cached = zodCache.get(schema)
+  if (cached) return cached as ZodOf<S>
+
   const out: Record<string, z.ZodTypeAny> = {}
   const tables = Object.keys(schema) as TableName<S>[]
 
@@ -25,5 +32,6 @@ export function createZodSchema<const S extends OrmSchema>(schema: S): ZodOf<S> 
     out[table] = z.object(shape)
   }
 
+  zodCache.set(schema, out)
   return out as unknown as ZodOf<S>
 }

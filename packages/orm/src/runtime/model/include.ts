@@ -1,5 +1,5 @@
 import type { SelectQueryBuilder } from "kysely"
-import { toSnakeCase, deserializeRowFull } from "../../column"
+import { toSnakeCase, rowCodec } from "../../column"
 import { applyWhere } from "./where"
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import type { ModelCtx } from "../../schema"
@@ -47,11 +47,10 @@ function relationNames(ctx: ModelCtx): Set<string> {
 }
 
 function requestedRelations(
-  ctx: ModelCtx,
+  rels: Set<string>,
   select?: AnySelect,
   include?: AnyInclude
 ): string[] {
-  const rels = relationNames(ctx)
   const out: string[] = []
   for (const name of rels) {
     if (
@@ -64,9 +63,8 @@ function requestedRelations(
   return out
 }
 
-function scalarColumns(ctx: ModelCtx, select?: AnySelect): string[] {
+function scalarColumns(rels: Set<string>, select?: AnySelect): string[] {
   if (!select) return []
-  const rels = relationNames(ctx)
   return Object.keys(select).filter((k) => select[k] === true && !rels.has(k))
 }
 
@@ -74,38 +72,30 @@ function scalarColumns(ctx: ModelCtx, select?: AnySelect): string[] {
 // can be assembled: requested scalars plus the parent keys of included relations
 function requiredColumns(
   ctx: ModelCtx,
+  rels: Set<string>,
   select?: AnySelect,
   include?: AnyInclude
 ): string[] | undefined {
   if (!select || Object.keys(select).length === 0) return undefined
-  const cols = new Set(scalarColumns(ctx, select))
-  for (const name of requestedRelations(ctx, select, include)) {
+  const cols = new Set(scalarColumns(rels, select))
+  for (const name of requestedRelations(rels, select, include)) {
     const rel = ctx.schema[ctx.table].relations![name]
     cols.add(rel.from)
   }
   return [...cols]
 }
 
-function shapeRow(
-  ctx: ModelCtx,
-  row: RowRecord,
-  select?: AnySelect
-): RowRecord {
-  if (!select) return row
-  const out: RowRecord = {}
-  for (const col of scalarColumns(ctx, select)) out[col] = row[col]
-  for (const name of relationNames(ctx)) {
-    if (row[name] !== undefined) out[name] = row[name]
-  }
-  return out
-}
-
-function shapeRows(
-  ctx: ModelCtx,
-  rows: RowRecord[],
-  select?: AnySelect
-): RowRecord[] {
-  return rows.map((row) => shapeRow(ctx, row, select))
+// Scalar list and relation names are resolved once per load, not per row.
+function shapeRows(rows: RowRecord[], scalars: string[] | undefined, rels: Set<string>): RowRecord[] {
+  if (!scalars) return rows
+  return rows.map((row) => {
+    const out: RowRecord = {}
+    for (const col of scalars) out[col] = row[col]
+    for (const name of rels) {
+      if (row[name] !== undefined) out[name] = row[name]
+    }
+    return out
+  })
 }
 
 function groupByKey(rows: RowRecord[], key: string): Map<unknown, RowRecord[]> {
@@ -128,6 +118,7 @@ interface RelationSelection {
 async function attachRelations(
   ctx: ModelCtx,
   rows: RowRecord[],
+  rels: Set<string>,
   selection: RelationSelection
 ): Promise<void> {
   const { db, schema, table, softDelete } = ctx
@@ -135,7 +126,7 @@ async function attachRelations(
   const relations = schema[table]?.relations
   if (!relations) return
 
-  for (const name of requestedRelations(ctx, select, include)) {
+  for (const name of requestedRelations(rels, select, include)) {
     const rel = relations[name]
     const arg = (
       select && select[name] !== undefined ? select[name] : include && include[name]
@@ -156,7 +147,8 @@ async function attachRelations(
       continue
     }
 
-    const childCols = requiredColumns(childCtx, childSel, childInc)
+    const childRels = relationNames(childCtx)
+    const childCols = requiredColumns(childCtx, childRels, childSel, childInc)
     const physicalTo = toSnakeCase(rel.to)
     // the FK column (rel.to) is needed to group children back to parents
     const cols = childCols ? Array.from(new Set([...childCols.map(toSnakeCase), physicalTo])) : undefined
@@ -166,19 +158,21 @@ async function attachRelations(
     if (childWhere) qb = applyWhere(qb, childWhere as never, childCtx)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
     if (softDelete && !includeDeleted) qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+    const decode = rowCodec(childCtx.schema[rel.table].columns as Record<string, unknown>, childCtx.dialect).decode
     const children: RowRecord[] = (await qb.execute()).map((r) =>
-      deserializeRowFull(childCtx.schema[rel.table].columns as Record<string, unknown>, childCtx.dialect, r as Record<string, unknown>)
+      decode(r as Record<string, unknown>)
     ) as RowRecord[]
 
-    await attachRelations(childCtx, children, {
+    await attachRelations(childCtx, children, childRels, {
       select: childSel,
       include: childInc,
       includeDeleted
     })
 
+    const childScalars = childSel ? scalarColumns(childRels, childSel) : undefined
     const byKey = groupByKey(children, rel.to)
     for (const row of rows) {
-      const matches = shapeRows(childCtx, byKey.get(row[rel.from]) ?? [], childSel)
+      const matches = shapeRows(byKey.get(row[rel.from]) ?? [], childScalars, childRels)
       row[name] = rel.type === "many" ? matches : (matches[0] ?? null)
     }
   }
@@ -242,8 +236,9 @@ export async function loadRows(
     limit,
     offset
   } = options
+  const rels = relationNames(ctx)
   const effectiveSelect = select ?? distinctAsSelect(distinct)
-  const cols = requiredColumns(ctx, effectiveSelect, include)
+  const cols = requiredColumns(ctx, rels, effectiveSelect, include)
 
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(ctx.table)
   qb = cols ? qb.select(cols.map(toSnakeCase)) : qb.selectAll()
@@ -256,9 +251,9 @@ export async function loadRows(
   if (offset !== undefined) qb = qb.offset(offset)
 
   // Deserialize to TS keys (and Date values) before shaping/relations.
-  const rows: RowRecord[] = (await qb.execute()).map((r) =>
-    deserializeRowFull(ctx.schema[ctx.table].columns as Record<string, unknown>, ctx.dialect, r as Record<string, unknown>)
-  ) as RowRecord[]
-  await attachRelations(ctx, rows, { select: effectiveSelect, include, includeDeleted })
-  return shapeRows(ctx, rows, effectiveSelect)
+  const decode = rowCodec(ctx.schema[ctx.table].columns as Record<string, unknown>, ctx.dialect).decode
+  const rows: RowRecord[] = (await qb.execute()).map((r) => decode(r as Record<string, unknown>)) as RowRecord[]
+  await attachRelations(ctx, rows, rels, { select: effectiveSelect, include, includeDeleted })
+  const scalars = effectiveSelect ? scalarColumns(rels, effectiveSelect) : undefined
+  return shapeRows(rows, scalars, rels)
 }

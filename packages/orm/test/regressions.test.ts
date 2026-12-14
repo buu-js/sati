@@ -2,7 +2,7 @@ import { Kysely, SqliteDialect } from "kysely"
 import { beforeAll, describe, expect, it } from "vitest"
 import { z } from "zod"
 import { combine, createOrm, defineTable, type OrmWithModels } from "../src"
-import { deserializeRow } from "../src/column"
+import { rowCodec } from "../src/column"
 import { sqliteShim } from "./sqlite-shim"
 
 // `defaults` is omitted on purpose: `softDelete: false` must compose without it,
@@ -55,8 +55,10 @@ describe("like", () => {
 
 describe("row keys", () => {
   it("accepts a row that already has camelCase keys", () => {
-    expect(deserializeRow({ dryRun: 1 }, ["dryRun"])).toEqual({ dryRun: 1 })
-    expect(deserializeRow({ dry_run: 2 }, ["dryRun"])).toEqual({ dryRun: 2 })
-    expect(deserializeRow({ dryRun: null }, ["dryRun"])).toEqual({ dryRun: null })
+    // a CamelCasePlugin on the caller's Kysely instance already returns TS keys
+    const { decode } = rowCodec({ dryRun: z.number() }, "postgres")
+    expect(decode({ dryRun: 1 })).toEqual({ dryRun: 1 })
+    expect(decode({ dry_run: 2 })).toEqual({ dryRun: 2 })
+    expect(decode({ dryRun: null })).toEqual({ dryRun: null })
   })
 })
