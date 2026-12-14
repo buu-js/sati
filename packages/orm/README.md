@@ -239,6 +239,73 @@ The `includeDeleted` flag works on `findMany`, `findOne`, `count`, `aggregate`, 
 
 `deletedAt` is `timestamptz` (nullable) in Postgres, typed as `Date | null`. `null` means active; a timestamp means deleted at that moment.
 
+## Multi-tenancy with scope
+
+A `scope` is a set of values the orm injects into every query. Each scoped key becomes a read filter, a write stamp, and an upsert guard, so a tenant value binds a whole request to one tenant. Scope keys are optional on `create`/`createMany`/`upsert` input, and the orm always wins if a caller passes one.
+
+```ts
+// build once, outside any request
+const base = createOrm(db, schema, { dialect: "d1", d1: env.DB })
+
+// per request: bind this request's tenant
+const orm = base.withScope({ organizationId })
+
+await orm.patient.create({ data: { name: "alice" } }) // organizationId stamped, not in input
+await orm.patient.findMany({})                        // filtered to this tenant
+```
+
+You can also pass `scope` straight to `createOrm`. `withScope` returns a new orm that shares the same database and hooks but binds a fresh scope, so one base orm can serve any number of requests without leaking tenants between them. Read the scope at `withScope` time; never mutate one shared orm's scope across requests.
+
+Scope is also enforced on `upsert`'s conflict path, so a tenant cannot overwrite another tenant's row through a shared unique key.
+
+```ts
+const conflicted = await orm.patient.upsert({
+  on: "code",
+  data: { name: "alice", code: "P-100" } // code collides with another tenant
+})
+// undefined: the guard blocked the cross-tenant update
+```
+
+## Write pipeline
+
+Writes can be extended with two optional hooks. `beforeWrite` returns statements that run atomically with the write. `afterWrite` runs after the unit commits, for side effects only. A common use is an audit log that must land in the same unit as the write.
+
+```ts
+const orm = createOrm(db, schema, {
+  dialect: "d1",
+  d1: env.DB,
+  hooks: {
+    beforeWrite: ({ table, operation, data, scope }) =>
+      orm.db
+        .insertInto("activity_log")
+        .values({ table, operation, rowId: data.id, organizationId: scope.organizationId }),
+    afterWrite: ({ table, operation, rows }) => {
+      // rows are the written rows; fire notifications, etc.
+    }
+  }
+})
+```
+
+`beforeWrite` runs for every write, including each parent and child row of a nested `create`. The returned statements join the same atomic unit as the write: `D1.batch` on D1, one transaction elsewhere. On D1 the returned rows are only available after the batch commits, so if a hook needs the new id, compute it in the app before the write (as the audit example does) rather than reading it back in `beforeWrite`.
+
+`afterWrite` is for non-database side effects that may fail on their own. Do not put the audit log there: on D1 the write has already committed, so a hook failure would leave the write in and the log out.
+
+### Unique violations
+
+A write that violates a unique constraint throws a `UniqueViolation`, a typed error stable across Postgres, SQLite, and D1. Match on `err.kind` or `instanceof` instead of parsing engine-specific messages.
+
+```ts
+import { UniqueViolation } from "@buujs/sati-orm"
+
+try {
+  await orm.user.create({ data: { email: "taken@x.com" } })
+} catch (err) {
+  if (err instanceof UniqueViolation) {
+    // 409 Conflict
+  }
+}
+```
+
 ## Transactions
 
 There are two primitives: `transaction`, a callback-based transaction, and `batch`, a list of statements run atomically. They exist because the three engines disagree on what "atomic" means.
@@ -593,7 +660,11 @@ Scalar columns are required. Relation fields are optional so the same schema val
 | `relations(table, rels)`| Attach relations to a table (pass the result into `combine`) |
 | `many(table, opts)` / `one(table, opts)` | Declare a to-many / to-one relation to another table object |
 | `combine(tables)`            | Assemble tables into a schema; validates cross-table relations |
-| `createOrm(db, schema, opts)` | Build the ORM: models, `transaction`, `batch`, `zod`, `db` |
+| `createOrm(db, schema, opts)` | Build the ORM: models, `transaction`, `batch`, `zod`, `db`, `withScope` |
+| `createOrm(db, schema, { scope })` | Bind a scope at creation; scope keys become optional on writes |
+| `orm.withScope(scope)`      | Derive an orm bound to a fresh scope, sharing db and hooks |
+| `orm.beforeWrite` / `orm.afterWrite` hooks | Extend writes: `beforeWrite` statements join the atomic unit, `afterWrite` runs post-commit |
+| `UniqueViolation`           | Typed error thrown on a unique-constraint violation |
 | `createZodSchema(schema)`   | Emit a `z.object` per model                           |
 | `orm.transaction(fn)`       | Run `fn` in a transaction (real on pg/sqlite, no-op on D1) |
 | `orm.batch(queries)`        | Run Kysely queries atomically (`D1.batch` on D1, a transaction elsewhere) |

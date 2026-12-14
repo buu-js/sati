@@ -82,6 +82,62 @@ await orm.user.restore({ where: { id: 1 } }) // clears deletedAt, visible again
 await orm.user.destroy({ where: { id: 1 } }) // hard delete, permanent
 ```
 
+## Scope (multi-tenancy)
+
+A scope injects values into every query. Each key becomes a read filter, a write stamp, and an upsert guard. Scope keys are optional on `create`/`createMany`/`upsert`, and the orm's scope always wins over a caller-passed value.
+
+```ts
+const base = createOrm(db, schema, { dialect: "d1", d1: env.DB })
+const orm = base.withScope({ organizationId }) // per request
+
+await orm.patient.create({ data: { name: "alice" } }) // organizationId stamped
+await orm.patient.findMany({})                        // filtered to this tenant
+```
+
+`withScope` derives a new orm that shares the same database and hooks but binds a fresh scope, so one base orm serves any number of requests without leaking tenants. Scope is read at `withScope` time; never mutate one shared orm's scope across requests.
+
+On `upsert`, the scope guards the conflict path, so a tenant cannot overwrite another tenant's row through a shared unique key. When the guard blocks the conflict, `upsert` returns `undefined`.
+
+## Write pipeline
+
+Two optional hooks extend writes. `beforeWrite` returns statements that run atomically with the write, and `afterWrite` runs after the unit commits.
+
+```ts
+const orm = createOrm(db, schema, {
+  dialect: "d1",
+  d1: env.DB,
+  hooks: {
+    beforeWrite: ({ table, operation, data, scope }) =>
+      db
+        .insertInto("activity_log")
+        .values({ table, operation, rowId: data.id, organizationId: scope.organizationId }),
+    afterWrite: ({ table, operation, rows }) => {
+      // rows are the written rows; fire notifications, etc.
+    }
+  }
+})
+```
+
+`beforeWrite` fires for every write, including each parent and child row of a nested `create`. Its statements join the same atomic unit as the write: `D1.batch` on D1, one transaction elsewhere. On D1 the returned rows exist only after the batch commits, so compute any needed id in the app before the write rather than reading it back in `beforeWrite`.
+
+`afterWrite` is for non-database side effects that may fail on their own. Do not put an audit log there: on D1 the write has already committed, so a hook failure would leave the write in and the log out.
+
+### Unique violations
+
+A unique-constraint violation throws a `UniqueViolation`, stable across Postgres, SQLite, and D1.
+
+```ts
+import { UniqueViolation } from "@buujs/sati-orm"
+
+try {
+  await orm.user.create({ data: { email: "taken@x.com" } })
+} catch (err) {
+  if (err instanceof UniqueViolation) {
+    // 409 Conflict
+  }
+}
+```
+
 ## Transactions
 
 Two primitives exist because the engines disagree on what "atomic" means.

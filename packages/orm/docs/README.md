@@ -48,7 +48,7 @@ const users = await orm.user.findMany({ include: { posts: true } })
 
 - [Schema](./schema.md) — define tables, columns, relations, indexes, checks, soft delete.
 - [Querying](./querying.md) — `findMany`, `findOne`, `count`, `aggregate`, `groupBy`, filtering, relations.
-- [Writing](./writing.md) — create, update, upsert, soft delete, transactions, batch.
+- [Writing](./writing.md) — create, update, upsert, soft delete, scope, write pipeline, transactions, batch.
 - [Migrations](./migrations.md) — DDL generation, schema evolution, `.sql` file bridge.
 - [Dialects](./dialects.md) — wiring Postgres, SQLite, and D1; column naming and type mapping.
 
