@@ -1,13 +1,15 @@
 import { sql } from "kysely"
+import type { CompiledQuery, Compilable } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
 import { toSnakeCase, serializeRow, serializeValueForColumn, deserializeRowFull, isSqliteLike } from "../../column"
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
-import { applyWhere } from "./where"
+import { applyWhere, scopeOf, scopePredicate } from "./where"
 import type { ModelCtx, OrmSchema, TableName } from "../../schema"
 import type {
   AggregateArgs,
   AggregateResult,
+  BatchItem,
   CountArgs,
   CreateArgs,
   CreateManyArgs,
@@ -17,8 +19,118 @@ import type {
   GroupByResult,
   Model,
   UpdateArgs,
-  UpsertArgs
+  UpsertArgs,
+  WriteContext
 } from "../../types"
+
+function isCompilable(item: BatchItem): item is Compilable {
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    "compile" in item &&
+    typeof item.compile === "function"
+  )
+}
+
+/** D1 batch returns engine-shaped results; this reads the rows field safely. */
+function rowsOf(result: unknown): unknown[] {
+  if (typeof result !== "object" || result === null || !("results" in result)) return []
+  const rows = result.results
+  return Array.isArray(rows) ? rows : []
+}
+
+/** Returns each statement's returned rows, in order, from one atomic unit. */
+async function runUnit(
+  ctx: ModelCtx,
+  statements: readonly BatchItem[]
+): Promise<unknown[][]> {
+  const compiled = statements.map((s) => (isCompilable(s) ? s.compile() : undefined))
+  if (ctx.dialect === "d1") {
+    const d1 = ctx.d1
+    if (!d1) {
+      throw new Error(
+        "orm write on D1 needs the raw binding: createOrm(db, schema, { dialect: \"d1\", d1: env.DB })"
+      )
+    }
+    const prepared = statements.map((s, i) => {
+      const c = compiled[i]
+      return c ? d1.prepare(c.sql).bind(...c.parameters) : s
+    })
+    const results = await d1.batch(prepared)
+    return results.map(rowsOf)
+  }
+  const mustCompile: CompiledQuery[] = []
+  for (const c of compiled) {
+    if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
+    mustCompile.push(c)
+  }
+  return ctx.db.transaction().execute(async (trx) => {
+    const out: unknown[][] = []
+    for (const c of mustCompile) {
+      out.push((await trx.executeQuery(c)).rows as unknown[])
+    }
+    return out
+  })
+}
+
+async function collectOnWrite(
+  ctx: ModelCtx,
+  operation: WriteContext["operation"],
+  data: unknown
+): Promise<BatchItem[]> {
+  const hook = ctx.hooks?.onWrite
+  if (!hook) return []
+  const out = await hook({ table: ctx.table, operation, data, scope: ctx.scope })
+  if (!out) return []
+  if (Array.isArray(out)) return [...out]
+  return [out as BatchItem]
+}
+
+async function finishWrite(
+  ctx: ModelCtx,
+  operation: WriteContext["operation"],
+  data: unknown,
+  main: BatchItem
+): Promise<Record<string, unknown>[]> {
+  const extras = await collectOnWrite(ctx, operation, data)
+  // A single write with nothing to join is already atomic on every engine;
+  // run it straight through Kysely so no D1 binding is required.
+  const mainRows =
+    extras.length === 0
+      ? await executeRows(main)
+      : ((await runUnit(ctx, [main, ...extras]))[0] ?? [])
+  if (ctx.hooks?.afterWrite) {
+    await ctx.hooks.afterWrite({ table: ctx.table, operation, data, scope: ctx.scope, rows: mainRows })
+  }
+  return mainRows.map((row) =>
+    deserializeRowFull(
+      ctx.schema[ctx.table].columns as Record<string, unknown>,
+      ctx.dialect,
+      row as Record<string, unknown>
+    )
+  )
+}
+
+interface ExecutableWrite extends Compilable {
+  execute(): Promise<unknown[]>
+}
+
+function isExecutable(item: BatchItem): item is ExecutableWrite {
+  return (
+    isCompilable(item) &&
+    "execute" in item &&
+    typeof (item as { execute?: unknown }).execute === "function"
+  )
+}
+
+/** Runs one compilable statement and returns the rows it returned. */
+async function executeRows(statement: BatchItem): Promise<unknown[]> {
+  if (!isExecutable(statement)) {
+    throw new Error("orm write outside D1 only accepts Kysely queries")
+  }
+  const rows = await statement.execute()
+  return Array.isArray(rows) ? rows : []
+}
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
 
@@ -158,8 +270,14 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
   const { db, schema, table, softDelete } = ctx
   const filterActive = (qb: any) =>
     softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
+  const columns = schema[table].columns as Record<string, unknown>
+  // Scope stamps the tenant columns; scope wins over whatever the caller passed.
+  const scopedValues = (data: Record<string, unknown>): Record<string, unknown> => {
+    const scope = scopeOf(ctx)
+    return scope ? { ...data, ...scope } : data
+  }
   const writeInput = (data: Record<string, unknown>) =>
-    serializeRow(schema[table].columns as Record<string, unknown>, ctx.dialect, data)
+    serializeRow(columns, ctx.dialect, scopedValues(data))
 
   return {
     findMany: async (args?: FindManyArgs<S, T>) => {
@@ -194,16 +312,12 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     create: async ({ data }: CreateArgs<S, T>) => {
       const nested = relationKeysIn(data, schema[table]?.relations)
       if (nested.size === 0) {
-        const rows = await db
+        const builder = db
           .insertInto(table)
           .values(writeInput(data as Record<string, unknown>) as never)
           .returningAll()
-          .execute()
-        return deserializeRowFull(
-          schema[table].columns as Record<string, unknown>,
-          ctx.dialect,
-          rows[0]
-        ) as never
+        const [row] = await finishWrite(ctx, "create", data, builder)
+        return row as never
       }
 
       // D1 has no interactive transactions; nested writes run without one.
@@ -216,40 +330,35 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       })) as never
     },
     createMany: async ({ data }: CreateManyArgs<S, T>) => {
-      const rows = await db
+      const builder = db
         .insertInto(table)
         .values(data.map((d) => writeInput(d as Record<string, unknown>)) as never)
         .returningAll()
-        .execute()
-      return rows.map((r: Record<string, unknown>) =>
-        deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, r)
-      ) as never
+      return (await finishWrite(ctx, "createMany", data, builder)) as never
     },
     update: async ({ where, data }: UpdateArgs<S, T>) => {
       let qb: any = db.updateTable(table).set(buildUpdateSet(ctx, data as Record<string, unknown>))
       qb = applyWhere(qb, where as never, ctx)
       qb = filterActive(qb)
-      const rows = await qb.returningAll().execute()
-      return rows.map((r: Record<string, unknown>) =>
-        deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, r)
-      ) as never
+      const rows = await finishWrite(ctx, "update", data, qb.returningAll())
+      return rows as never
     },
     upsert: async ({ on, data, update }: UpsertArgs<S, T>) => {
       const onCols = (Array.isArray(on) ? on : [on]).map(toSnakeCase) as string[]
       const updateSet = update
         ? buildUpdateSet(ctx, update as Record<string, unknown>)
         : buildUpdateSet(ctx, data as Record<string, unknown>)
-      const rows = await db
+      const scope = scopeOf(ctx)
+      const builder = db
         .insertInto(table)
         .values(writeInput(data as Record<string, unknown>) as never)
-        .onConflict((oc: any) => oc.columns(onCols).doUpdateSet(updateSet))
+        .onConflict((oc: any) => {
+          const apply = oc.columns(onCols).doUpdateSet(updateSet)
+          return scope ? apply.where((eb: any) => scopePredicate(eb, ctx)) : apply
+        })
         .returningAll()
-        .execute()
-      return deserializeRowFull(
-        schema[table].columns as Record<string, unknown>,
-        ctx.dialect,
-        rows[0]
-      ) as never
+      const [row] = await finishWrite(ctx, "upsert", data, builder)
+      return row as never
     },
     remove: async ({ where }: DeleteArgs<S, T>) => {
       if (!softDelete) {
@@ -264,10 +373,8 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       } as never)
       qb = applyWhere(qb, where as never, ctx)
       qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
-      const rows = await qb.returningAll().execute()
-      return rows.map((r: Record<string, unknown>) =>
-        deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, r)
-      ) as never
+      const rows = await finishWrite(ctx, "remove", where, qb.returningAll())
+      return rows as never
     },
     restore: async ({ where }: DeleteArgs<S, T>) => {
       if (!softDelete) {
@@ -278,18 +385,14 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       let qb: any = db.updateTable(table).set({ [toSnakeCase(SOFT_DELETE_COLUMN)]: null } as never)
       qb = applyWhere(qb, where as never, ctx)
       qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is not", null)
-      const rows = await qb.returningAll().execute()
-      return rows.map((r: Record<string, unknown>) =>
-        deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, r)
-      ) as never
+      const rows = await finishWrite(ctx, "restore", where, qb.returningAll())
+      return rows as never
     },
     destroy: async ({ where }: DeleteArgs<S, T>) => {
       let qb: any = db.deleteFrom(table)
       qb = applyWhere(qb, where as never, ctx)
-      const rows = await qb.returningAll().execute()
-      return rows.map((r: Record<string, unknown>) =>
-        deserializeRowFull(schema[table].columns as Record<string, unknown>, ctx.dialect, r)
-      ) as never
+      const rows = await finishWrite(ctx, "destroy", where, qb.returningAll())
+      return rows as never
     }
   } as Model<S, T>
 }

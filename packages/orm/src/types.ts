@@ -33,7 +33,7 @@ export type FilterOps<V> = {
   lt?: V
   lte?: V
 } & (V extends string
-  ? { contains?: string; startsWith?: string; endsWith?: string }
+  ? { contains?: string; startsWith?: string; endsWith?: string; like?: string }
   : {}) &
   (V extends readonly (infer E)[]
     ? { has?: E; hasEvery?: readonly E[]; hasSome?: readonly E[] }
@@ -411,7 +411,7 @@ export interface Model<S extends OrmSchema, T extends TableName<S>> {
   count(args?: CountArgs<S, T>): Promise<number>
   aggregate<A extends AggregateArgs<S, T>>(args: A): Promise<AggregateResult<S, T, A>>
   groupBy<A extends GroupByArgs<S, T>>(args: A): Promise<GroupByResult<S, T, A>>
-  upsert(args: UpsertArgs<S, T>): Promise<Row<S, T>>
+  upsert(args: UpsertArgs<S, T>): Promise<Row<S, T> | undefined>
   create(args: CreateArgs<S, T>): Promise<Row<S, T>>
   createMany(args: CreateManyArgs<S, T>): Promise<Array<Row<S, T>>>
   update(args: UpdateArgs<S, T>): Promise<Array<Row<S, T>>>
@@ -446,6 +446,47 @@ export type ZodOf<S extends OrmSchema> = {
 export interface D1Binding {
   prepare(sql: string): { bind(...parameters: unknown[]): unknown }
   batch(statements: readonly unknown[]): Promise<unknown[]>
+}
+
+/**
+ * Immutable per-request values injected into every read and write on the orm
+ * instance: each key becomes a read filter and a write stamp. Keys a table does
+ * not declare are ignored.
+ */
+export type Scope = Record<string, unknown>
+
+/** A Kysely query to compile, or (on D1) a statement the caller already prepared. */
+export type WriteOperation =
+  | "create"
+  | "createMany"
+  | "update"
+  | "upsert"
+  | "remove"
+  | "restore"
+  | "destroy"
+
+export interface WriteContext {
+  readonly table: string
+  readonly operation: WriteOperation
+  /** The caller's payload, camelCase and unserialized. */
+  readonly data: unknown
+  readonly scope: Scope | undefined
+}
+
+/**
+ * Write pipeline. `onWrite` returns statements that run atomically with the
+ * write; `afterWrite` runs after the unit commits, for side effects only.
+ */
+export interface WriteHooks {
+  onWrite?(
+    context: WriteContext
+  ):
+    | BatchItem
+    | readonly BatchItem[]
+    | undefined
+    | void
+    | Promise<BatchItem | readonly BatchItem[] | undefined | void>
+  afterWrite?(context: WriteContext & { readonly rows: unknown[] }): unknown | Promise<unknown>
 }
 
 export interface Orm<S extends OrmSchema> {

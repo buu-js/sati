@@ -197,11 +197,35 @@ function whereExpr(
   return eb.and(parts)
 }
 
+/** Scope entries whose keys the table declares; the rest are ignored. */
+export function scopeOf(ctx: ModelCtx): Record<string, unknown> | undefined {
+  const scope = ctx.scope
+  if (!scope) return undefined
+  const columns = ctx.schema[ctx.table]?.columns as Record<string, unknown> | undefined
+  if (!columns) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(scope)) {
+    if (columns[key] !== undefined) out[key] = value
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** The scope as a SQL predicate, for guards that need a raw expression. */
+export function scopePredicate(eb: Eb, ctx: ModelCtx): any {
+  const scope = scopeOf(ctx)
+  if (!scope) return undefined
+  return whereExpr(eb, scope, ctx)
+}
+
 export function applyWhere(
   qb: any,
   where: WhereArg<never, never> | undefined,
   ctx: ModelCtx
 ): any {
+  const scope = scopeOf(ctx)
+  if (scope) {
+    where = { AND: [scope, ...(where ? [where] : [])] }
+  }
   if (!where || Object.keys(where).length === 0) return qb
   return qb.where((eb: Eb) => whereExpr(eb, where as Record<string, unknown>, ctx))
 }

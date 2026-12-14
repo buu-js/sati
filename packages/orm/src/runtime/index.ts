@@ -2,7 +2,7 @@ import type { CompiledQuery, Compilable, Kysely } from "kysely"
 import { createModel } from "./model"
 import { createZodSchema } from "./zod"
 import type { InferDatabase, OrmSchema, SqlDialect, TableName } from "../schema"
-import type { BatchItem, D1Binding, OrmWithModels } from "../types"
+import type { BatchItem, D1Binding, OrmWithModels, Scope, WriteHooks } from "../types"
 
 function isCompilable(item: BatchItem): item is Compilable {
   return typeof (item as Compilable).compile === "function"
@@ -17,6 +17,10 @@ export interface CreateOrmOptions {
   dialect?: SqlDialect
   /** Raw D1 binding (env.DB), required for `batch()` when dialect is "d1". */
   d1?: D1Binding
+  /** Immutable values injected into every read and write (tenant scoping). */
+  scope?: Scope
+  /** Write pipeline hooks. */
+  hooks?: WriteHooks
 }
 
 export function createOrm<const S extends OrmSchema>(
@@ -27,7 +31,16 @@ export function createOrm<const S extends OrmSchema>(
   const dialect = options?.dialect ?? "postgres"
   const models: Record<string, unknown> = {}
   for (const table of Object.keys(schema) as TableName<S>[]) {
-    models[table] = createModel({ db, schema, table, softDelete: schema[table].softDelete !== false, dialect })
+    models[table] = createModel({
+      db,
+      schema,
+      table,
+      softDelete: schema[table].softDelete !== false,
+      dialect,
+      scope: options?.scope,
+      hooks: options?.hooks,
+      d1: options?.d1
+    })
   }
 
   const orm = {
@@ -37,14 +50,23 @@ export function createOrm<const S extends OrmSchema>(
     transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => {
       // D1 has no interactive transactions; run the callback directly.
       if (dialect === "d1") {
-        return fn(createOrm(db, schema, { dialect: "d1", d1: options?.d1 }))
+        return fn(
+          createOrm(db, schema, {
+            dialect: "d1",
+            d1: options?.d1,
+            scope: options?.scope,
+            hooks: options?.hooks
+          })
+        )
       }
       return db
         .transaction()
         .execute((trx) =>
           fn(
             createOrm(trx as unknown as Kysely<InferDatabase<S>>, schema, {
-              dialect
+              dialect,
+              scope: options?.scope,
+              hooks: options?.hooks
             })
           )
         )

@@ -1,4 +1,5 @@
 import type { Kysely } from "kysely"
+import type { D1Binding, Scope, WriteHooks } from "./types"
 import { z } from "zod"
 
 
@@ -122,6 +123,12 @@ export interface ModelCtx<
   table: T
   softDelete: boolean
   dialect: SqlDialect
+  /** Immutable per-request values injected into reads and writes. Optional. */
+  scope?: Scope | undefined
+  /** Write pipeline hooks. Optional. */
+  hooks?: WriteHooks | undefined
+  /** Raw D1 binding, present when `dialect` is "d1". */
+  d1?: D1Binding | undefined
 }
 
 export type TableName<S extends OrmSchema> = Extract<keyof S, string>

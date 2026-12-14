@@ -618,7 +618,7 @@ describe("upsert and atomic updates", () => {
       on: "email",
       data: { email: "b@x", name: "bob", views: 1 }
     })
-    expect(row.name).toBe("bob")
+    expect(row?.name).toBe("bob")
     expect(await uo.user.count({ where: { email: "b@x" } })).toBe(1)
   })
 
@@ -627,7 +627,7 @@ describe("upsert and atomic updates", () => {
       on: "email",
       data: { email: "a@x", name: "alice2", views: 5 }
     })
-    expect(row.name).toBe("alice2")
+    expect(row?.name).toBe("alice2")
     expect(await uo.user.count({ where: { email: "a@x" } })).toBe(1)
   })
 
@@ -637,8 +637,8 @@ describe("upsert and atomic updates", () => {
       data: { email: "a@x", name: "ignored", views: 99 },
       update: { name: "kept" }
     })
-    expect(row.name).toBe("kept")
-    expect(row.views).toBe(5) // untouched by partial update
+    expect(row?.name).toBe("kept")
+    expect(row?.views).toBe(5) // untouched by partial update
   })
 
   // Atomic arithmetic (increment/decrement/multiply/divide) runs via bound
