@@ -46,6 +46,14 @@ export function createOrm<const S extends OrmSchema>(
   const orm = {
     db,
     zod: createZodSchema(schema),
+    withScope: (scope: Scope) =>
+      createOrm(db, schema, {
+        dialect,
+        d1: options?.d1,
+        // A new scope overlays the base; per-key values from `scope` win.
+        scope: { ...options?.scope, ...scope },
+        hooks: options?.hooks
+      }),
     // shortcut: Transaction<DB> shares Kysely's query API; cast is safe.
     transaction: <R>(fn: (tx: OrmWithModels<S>) => Promise<R>) => {
       // D1 has no interactive transactions; run the callback directly.

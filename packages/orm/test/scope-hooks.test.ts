@@ -149,3 +149,23 @@ describe("write hooks on D1", () => {
     expect(stmts).toHaveLength(2)
   })
 })
+
+describe("withScope", () => {
+  it("derives a scoped orm from a base orm without leaking tenants", async () => {
+    const base = createOrm(db, schema, { dialect: "sqlite" })
+
+    const a = base.withScope({ orgId: "wa" })
+    const b = base.withScope({ orgId: "wb" })
+
+    await a.note.create({ data: { id: 20, body: "a-scoped", orgId: "wa" } })
+    await b.note.create({ data: { id: 21, body: "b-scoped", orgId: "wb" } })
+
+    expect(await a.note.findMany({})).toEqual([expect.objectContaining({ id: 20, orgId: "wa" })])
+    expect(await b.note.findMany({})).toEqual([expect.objectContaining({ id: 21, orgId: "wb" })])
+
+    // The base orm is unscoped and sees every tenant's rows.
+    const all = await base.note.findMany({})
+    expect(all.some((r) => r.orgId === "wa")).toBe(true)
+    expect(all.some((r) => r.orgId === "wb")).toBe(true)
+  })
+})

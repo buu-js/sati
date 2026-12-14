@@ -497,6 +497,12 @@ export interface Orm<S extends OrmSchema> {
    * On D1 an already-prepared statement may be passed as is.
    */
   batch: (queries: readonly BatchItem[]) => Promise<unknown[]>
+  /**
+   * Returns a new orm that shares this instance's database and hooks but binds
+   * a fresh scope. Scope values are read when this is called, so the same base
+   * orm can serve any number of requests without leaking tenants across them.
+   */
+  withScope(scope: Scope): OrmWithModels<S>
   zod: ZodOf<S>
 }
 
