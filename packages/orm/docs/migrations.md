@@ -20,7 +20,7 @@ npx sati-orm migrate  --schema ./src/schema.ts --dialect sqlite --dir ./migratio
 
 Flags: `--schema` (required), `--dialect` (`postgres` default, `sqlite`, `d1`), `--dir` (migrate), `--out` (generate). Exit codes are `0` success, `1` failure, `2` usage. The same functions are importable from `@buujs/sati-orm/cli` as `run(argv, { cwd, io })` when a build step wants them without a subprocess.
 
-A TypeScript schema needs a TS runner: `tsx`, `bun`, or Node's type stripping (on by default from Node 23, behind `--experimental-strip-types` from 22.6). The package never bundles a compiler.
+A JavaScript schema (`.mjs`) needs nothing: plain `node` loads it. A TypeScript schema needs both type stripping and a resolver for extensionless imports, so run it through `tsx`, `bun`, or Node's own stripping with imports written as `./file.ts`. The package never bundles a compiler.
 
 ## Generate fresh DDL
 
