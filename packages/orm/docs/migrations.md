@@ -4,6 +4,24 @@ Everything on this page is imported from `@buujs/sati-orm/migration`. None of it
 
 Three tools cover the full lifecycle: `generateSql` (fresh DDL), `diffSql`/`push` (schema evolution), and the `.sql` file bridge (drizzle-kit replacement for production applies).
 
+## CLI
+
+The bridge also ships as a binary, `sati-orm`, so a schema change needs no script in your repo. The CLI imports your schema module and reads its `schema` export, falling back to the default export, so there is no config file.
+
+```sh
+npx sati-orm generate --schema ./src/schema.ts --dialect sqlite
+npx sati-orm migrate  --schema ./src/schema.ts --dialect sqlite --dir ./migrations
+```
+
+| Command | Effect |
+| --- | --- |
+| `generate` | Prints the full `CREATE` DDL; `--out <file>` writes it instead |
+| `migrate` | Diffs against `--dir` (default `./migrations`) and writes the next `.sql` plus snapshot; prints that nothing changed when the schema matches |
+
+Flags: `--schema` (required), `--dialect` (`postgres` default, `sqlite`, `d1`), `--dir` (migrate), `--out` (generate). Exit codes are `0` success, `1` failure, `2` usage. The same functions are importable from `@buujs/sati-orm/cli` as `run(argv, { cwd, io })` when a build step wants them without a subprocess.
+
+A TypeScript schema needs a TS runner: `tsx`, `bun`, or Node's type stripping (on by default from Node 23, behind `--experimental-strip-types` from 22.6). The package never bundles a compiler.
+
 ## Generate fresh DDL
 
 `generateSql(schema, { dialect })` emits `CREATE TABLE` statements, with indexes and foreign keys, from the schema.

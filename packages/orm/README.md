@@ -380,6 +380,24 @@ if (next) await writeMigrationFile("./migrations", next) // 0000_sqlite.sql + .j
 
 `readMigrationFolder(dir)` returns the ordered `.sql` names and the latest snapshot, so a generation step can diff against what is already on disk.
 
+### CLI
+
+The same bridge ships as a binary, so a schema change is one command instead of a script in your repo. The CLI imports your schema module and reads its `schema` export (or the default export), so there is no config file and no schema format of its own. A TypeScript schema needs a TS runner, because the package carries no compiler.
+
+```sh
+npx sati-orm migrate --schema ./src/schema.ts --dialect sqlite     # writes migrations/0000_sqlite.sql
+npx sati-orm migrate --schema ./src/schema.ts --dialect sqlite     # prints "no migration written"
+npx sati-orm generate --schema ./src/schema.ts --dialect postgres  # prints the CREATE DDL
+```
+
+`migrate --dir <dir>` (default `./migrations`) diffs the schema against the latest snapshot in that folder and writes the next `.sql` plus its snapshot. `generate --out <file>` writes the DDL instead of printing it. Dialects are `postgres` (default), `sqlite`, and `d1`.
+
+Run it through `tsx`, `bun`, or Node's own type stripping, which is enabled by default from Node 23 and behind `--experimental-strip-types` from 22.6:
+
+```sh
+node --experimental-strip-types ./node_modules/.bin/sati-orm generate --schema ./src/schema.ts
+```
+
 ## Generate SQL from the schema
 
 `generateSql(schema, { dialect })` emits the `CREATE TABLE` DDL (with indexes and foreign keys) directly from the schema, the way drizzle-kit generates migrations from its schema. Columns are zod types; `columnsMeta` and `relations` carry the database facts zod cannot express: primary key, unique, auto-increment, index, type/default overrides, and foreign keys.

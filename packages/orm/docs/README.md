@@ -77,6 +77,7 @@ Three things shape the whole API. Read these once and the rest follows.
 | `push(db, schema, opts)` | Apply the schema diff to a live DB, journaling it (migration entry) |
 | `schemaSnapshot(schema)` | Normalize a schema into a JSON snapshot (migration entry) |
 | `nextMigrationFile` / `writeMigrationFile` | Write ordered `.sql` migration files (migration entry) |
+| `sati-orm` (bin) / `run(argv)` | `generate` and `migrate` commands over the bridge (cli entry) |
 | `InferDatabase<S>` | Derive the Kysely `Database` type from the schema |
 
 Rows marked "migration entry" are imported from `@buujs/sati-orm/migration`. The package root no longer exports them, so a D1 or Workers bundle stays free of `node:fs`.
