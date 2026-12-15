@@ -49,7 +49,7 @@ const users = await orm.user.findMany({ include: { posts: true } })
 - [Schema](./schema.md) — define tables, columns, relations, indexes, checks, soft delete.
 - [Querying](./querying.md) — `findMany`, `findOne`, `count`, `aggregate`, `groupBy`, filtering, relations.
 - [Writing](./writing.md) — create, update, upsert, soft delete, scope, write pipeline, transactions, batch.
-- [Migrations](./migrations.md) — DDL generation, schema evolution, `.sql` file bridge.
+- [Migrations](./migrations.md) — DDL generation, schema evolution, `.sql` file bridge, and the `sati-orm` CLI.
 - [Dialects](./dialects.md) — wiring Postgres, SQLite, and D1; column naming and type mapping.
 
 ## Key ideas
@@ -80,4 +80,4 @@ Three things shape the whole API. Read these once and the rest follows.
 | `sati-orm` (bin) / `run(argv)` | `generate` and `migrate` commands over the bridge (cli entry) |
 | `InferDatabase<S>` | Derive the Kysely `Database` type from the schema |
 
-Rows marked "migration entry" are imported from `@buujs/sati-orm/migration`. The package root no longer exports them, so a D1 or Workers bundle stays free of `node:fs`.
+Rows marked "migration entry" are imported from `@buujs/sati-orm/migration`. The package root no longer exports them, so a D1 or Workers bundle stays free of `node:fs`. The "cli entry" row is imported from `@buujs/sati-orm/cli`, and the `sati-orm` binary runs those commands from a shell; see [Migrations](./migrations.md#cli).
