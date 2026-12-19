@@ -1,5 +1,5 @@
 import type { CompiledQuery, Compilable, Kysely } from "kysely"
-import { createModel } from "./model"
+import { createModel, createUnit } from "./model"
 import { createZodSchema } from "./zod"
 import type { InferDatabase, OrmSchema, SqlDialect, TableName } from "../schema"
 import type { BatchItem, D1Binding, OrmWithModels, Scope, WriteHooks } from "../types"
@@ -109,6 +109,13 @@ export function createOrm<
         return out
       })
     },
+    unit: () =>
+      createUnit(db, schema, {
+        dialect,
+        scope: options?.scope,
+        hooks: options?.hooks,
+        d1: options?.d1
+      }),
     ...models
   }
 

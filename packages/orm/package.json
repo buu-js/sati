@@ -1,15 +1,18 @@
 {
   "name": "@buujs/sati-orm",
-  "version": "0.1.0-beta.7",
+  "version": "0.1.0-beta.9",
   "license": "MIT",
   "author": "Kasmanth",
-  "repository": "github:buu-js/sati",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/buu-js/sati.git"
+  },
   "files": [
     "dist",
     "docs"
   ],
   "bin": {
-    "sati-orm": "./dist/bin/sati-orm.js"
+    "sati-orm": "dist/bin/sati-orm.js"
   },
   "type": "module",
   "main": "./dist/index.cjs",
@@ -51,7 +54,7 @@
   "scripts": {
     "dev": "tsdx dev",
     "build": "tsdx build",
-    "test": "vitest run",
+    "test": "tsdx build && vitest run",
     "test:watch": "vitest",
     "lint": "tsdx lint",
     "format": "tsdx format",

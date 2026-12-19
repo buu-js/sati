@@ -145,13 +145,13 @@ try {
 
 ## Transactions
 
-Two primitives exist because the engines disagree on what "atomic" means.
+Three primitives exist because the engines disagree on what "atomic" means.
 
-| Engine | `transaction(fn)` | `batch(queries)` |
-| --- | --- | --- |
-| Postgres | real `db.transaction()` | one `db.transaction()` |
-| SQLite | real `db.transaction()` | one `db.transaction()` |
-| Cloudflare D1 | no-op (each write auto-commits) | `env.DB.batch([...])` (atomic) |
+| Engine | `transaction(fn)` | `batch(queries)` | `unit()` |
+| --- | --- | --- | --- |
+| Postgres | real `db.transaction()` | one `db.transaction()` | one `db.transaction()` |
+| SQLite | real `db.transaction()` | one `db.transaction()` | one `db.transaction()` |
+| Cloudflare D1 | no-op (each write auto-commits) | `env.DB.batch([...])` (atomic) | `env.DB.batch([...])` (atomic) |
 
 ### transaction
 
@@ -182,3 +182,23 @@ const orm = createOrm(db, schema, { dialect: "d1", d1: env.DB })
 ```
 
 The result is one entry per query, engine-specific, typed as `unknown[]`. On D1 it throws if you did not pass `d1`.
+
+### unit
+
+`unit` collects *model* writes and runs them all in one atomic unit on `commit()`. Unlike `batch`, which takes raw Kysely queries, `unit` writes go through the full model pipeline: scope is stamped, columns are encoded, and write hooks fire. Results from one write cannot feed another, so values that depend on a previous write must be read before the unit is built.
+
+```ts
+const unit = orm.unit()
+unit.account.create({ data: { orgId: "a", balance: 10 } })
+unit.ledger.createMany({
+  data: [
+    { accountId: 1, delta: 10 },
+    { accountId: 1, delta: -2 }
+  ]
+})
+unit.account.update({ where: { id: 1 }, data: { balance: 8 } })
+
+const results = await unit.commit()
+```
+
+`commit()` returns one entry per queued write, in queue order, each an array of that write's returned rows. On D1 the unit maps to a single `D1.batch`; on Postgres and SQLite it maps to one transaction. A failure aborts every write. Nested relation writes are not queued: each relation child must be its own `unit.<table>.create` or `createMany`.

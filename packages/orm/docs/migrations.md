@@ -6,12 +6,14 @@ Three tools cover the full lifecycle: `generateSql` (fresh DDL), `diffSql`/`push
 
 ## CLI
 
-The bridge also ships as a binary, `sati-orm`, so a schema change needs no script in your repo. The CLI imports your schema module and reads its `schema` export, falling back to the default export, so there is no config file.
+The bridge also ships as a binary, `sati-orm`, so a schema change needs no script in your repo. The CLI runs on plain Node 20 or newer, and Bun is optional. It imports your schema module and reads its `schema` export, falling back to the default export, so there is no config file.
 
 ```sh
-npx sati-orm generate --schema ./src/schema.ts --dialect sqlite
-npx sati-orm migrate  --schema ./src/schema.ts --dialect sqlite --dir ./migrations
+sati-orm generate --schema ./src/schema.ts --dialect sqlite
+sati-orm migrate  --schema ./src/schema.ts --dialect sqlite --dir ./migrations
 ```
+
+The binary installs to `node_modules/.bin`, so `package.json` scripts and `pnpm sati-orm` run it with no `npx`. A `.js` schema goes in the same flag.
 
 | Command | Effect |
 | --- | --- |
@@ -20,7 +22,7 @@ npx sati-orm migrate  --schema ./src/schema.ts --dialect sqlite --dir ./migratio
 
 Flags: `--schema` (required), `--dialect` (`postgres` default, `sqlite`, `d1`), `--dir` (migrate), `--out` (generate). Exit codes are `0` success, `1` failure, `2` usage. The same functions are importable from `@buujs/sati-orm/cli` as `run(argv, { cwd, io })` when a build step wants them without a subprocess.
 
-A JavaScript schema (`.mjs`) needs nothing: plain `node` loads it. A TypeScript schema needs both type stripping and a resolver for extensionless imports, so run it through `tsx`, `bun`, or Node's own stripping with imports written as `./file.ts`. The package never bundles a compiler.
+A JavaScript schema (`.mjs` or `.js`) needs nothing: plain `node` loads it. A TypeScript schema needs both type stripping and a resolver for extensionless imports, so run it through Node's own stripping, on by default from Node 23 and behind `--experimental-strip-types` from 22.6, with imports written as `./file.ts`. On Node 20 or 21, run the same binary through `tsx` or `bun`. The package never bundles a compiler.
 
 ## Generate fresh DDL
 

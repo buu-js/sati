@@ -9,9 +9,9 @@ import { generateSql } from "./migration/sql"
 // `sati-orm` CLI over the migration subpath.
 //
 // The schema comes from the app's own module, loaded through `import()`, so the
-// CLI owns no schema format and no glob. TypeScript is left to the runner: tsx,
-// bun, or `node --experimental-strip-types` (>= 22.6). Bundling a TS loader here
-// would put a compiler in the published package.
+// CLI owns no schema format and no glob. TypeScript is left to the runner:
+// `node --experimental-strip-types` (>= 22.6), tsx, or bun. Bundling a TS
+// loader here would put a compiler in the published package.
 // ---------------------------------------------------------------------------
 
 export interface CliIo {
@@ -45,7 +45,7 @@ Options:
   --dir      migration folder for migrate, defaults to ./migrations
   --out      write generate output to a file instead of stdout
 
-A TypeScript schema needs a TS loader: tsx, bun, or node --experimental-strip-types.`
+A TypeScript schema needs a TS loader: node --experimental-strip-types, tsx, or bun.`
 
 class CliError extends Error {}
 
@@ -112,7 +112,7 @@ async function loadSchema(schemaPath: string, cwd: string): Promise<OrmSchema> {
     const reason = error instanceof Error ? error.message : String(error)
     throw new CliError(
       `Cannot load ${file}: ${reason}\n` +
-        "If it is TypeScript, run through a TS loader (tsx, bun, or node --experimental-strip-types)."
+        "If it is TypeScript, run through a TS loader (node --experimental-strip-types, tsx, or bun)."
     )
   }
   const schema = module["schema"] ?? module["default"]

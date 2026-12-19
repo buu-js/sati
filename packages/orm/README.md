@@ -382,21 +382,19 @@ if (next) await writeMigrationFile("./migrations", next) // 0000_sqlite.sql + .j
 
 ### CLI
 
-The same bridge ships as a binary, so a schema change is one command instead of a script in your repo. The CLI imports your schema module and reads its `schema` export (or the default export), so there is no config file and no schema format of its own. A TypeScript schema needs a TS runner, because the package carries no compiler.
+The same bridge ships as a binary, so a schema change is one command instead of a script in your repo. It runs on plain Node 20 or newer; Bun is optional. The CLI imports your schema module and reads its `schema` export (or the default export), so there is no config file and no schema format of its own. A JavaScript schema loads as-is. A TypeScript schema needs a runner that strips types, because the package carries no compiler.
 
 ```sh
-npx sati-orm migrate --schema ./src/schema.ts --dialect sqlite     # writes migrations/0000_sqlite.sql
-npx sati-orm migrate --schema ./src/schema.ts --dialect sqlite     # prints "no migration written"
-npx sati-orm generate --schema ./src/schema.ts --dialect postgres  # prints the CREATE DDL
+sati-orm migrate  --schema ./src/schema.ts --dialect sqlite    # writes migrations/0000_sqlite.sql
+sati-orm migrate  --schema ./src/schema.ts --dialect sqlite    # prints "no migration written"
+sati-orm generate --schema ./src/schema.ts --dialect postgres  # prints the CREATE DDL
 ```
+
+The install puts the binary in `node_modules/.bin`, which `package.json` scripts, `pnpm sati-orm`, and `npm exec sati-orm` all resolve, so you never type `npx`. Pass a `.js` schema instead of `.ts` and nothing else changes.
 
 `migrate --dir <dir>` (default `./migrations`) diffs the schema against the latest snapshot in that folder and writes the next `.sql` plus its snapshot. `generate --out <file>` writes the DDL instead of printing it. Dialects are `postgres` (default), `sqlite`, and `d1`.
 
-Run it through `tsx`, `bun`, or Node's own type stripping, which is enabled by default from Node 23 and behind `--experimental-strip-types` from 22.6:
-
-```sh
-node --experimental-strip-types ./node_modules/.bin/sati-orm generate --schema ./src/schema.ts
-```
+TypeScript needs type stripping on top of that, on by default from Node 23 and behind `--experimental-strip-types` from 22.6. Node's stripping does not resolve extensionless imports, so import `./other.ts` with its extension. On Node 20 or 21, run the same binary through `tsx` or `bun`.
 
 ## Generate SQL from the schema
 

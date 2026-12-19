@@ -529,6 +529,42 @@ export interface WriteHooks {
   afterWrite?(context: WriteContext & { readonly rows: unknown[] }): unknown | Promise<unknown>
 }
 
+/**
+ * A queued `unit()` create. Nested relations are deliberately absent: unit
+ * writes are deferred until `commit()`, so a parent id cannot feed its child
+ * writes. Use `orm.model.create(...)` for nested creates.
+ */
+export type UnitCreateArgs<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = {
+  data: CreateInput<S, T, Scoped>
+  meta?: Record<string, unknown>
+}
+
+export type UnitWrite<
+  S extends OrmSchema,
+  T extends TableName<S>,
+  Scoped extends string = never
+> = {
+  create(args: UnitCreateArgs<S, T, Scoped>): void
+  createMany(args: CreateManyArgs<S, T, Scoped>): void
+  upsert(args: UpsertArgs<S, T, Scoped>): void
+  update(args: UpdateArgs<S, T>): void
+  remove(args: DeleteArgs<S, T>): void
+  restore(args: DeleteArgs<S, T>): void
+  destroy(args: DeleteArgs<S, T>): void
+}
+
+/** Collects model writes and runs them all in one atomic unit on `commit()`. */
+export type Unit<S extends OrmSchema, Scoped extends string = never> = {
+  [T in TableName<S>]: UnitWrite<S, T, Scoped>
+} & {
+  /** Runs every queued write in one atomic unit; returns each write's returned rows, in queue order. */
+  commit(): Promise<Array<Array<Record<string, unknown>>>>
+}
+
 export interface Orm<S extends OrmSchema, Scoped extends string = never> {
   db: Kysely<InferDatabase<S>>
   transaction: <R>(fn: (tx: OrmWithModels<S, Scoped>) => Promise<R>) => Promise<R>
@@ -537,6 +573,12 @@ export interface Orm<S extends OrmSchema, Scoped extends string = never> {
    * On D1 an already-prepared statement may be passed as is.
    */
   batch: (queries: readonly BatchItem[]) => Promise<unknown[]>
+  /**
+   * Collects model writes and runs them in one atomic unit on `commit()`.
+   * Writes are deferred: no query runs until `commit()`, and results from one
+   * write cannot feed another.
+   */
+  unit(): Unit<S, Scoped>
   /**
    * Returns a new orm that shares this instance's database and hooks but binds
    * a fresh scope. Scope values are read when this is called, so the same base

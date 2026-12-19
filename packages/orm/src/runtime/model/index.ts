@@ -1,12 +1,12 @@
 import { sql } from "kysely"
-import type { CompiledQuery, Compilable } from "kysely"
+import type { CompiledQuery, Compilable, Kysely } from "kysely"
 import { runAggregate, runGroupBy } from "./aggregate"
 import { toSnakeCase, rowCodec, serializeValueForColumn, isSqliteLike } from "../../column"
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
 import { applyWhere, scopeOf, scopePredicate } from "./where"
 import { mapUniqueError } from "../../errors"
-import type { ModelCtx, OrmSchema, TableName } from "../../schema"
+import type { InferDatabase, ModelCtx, OrmSchema, SqlDialect, TableName } from "../../schema"
 import type {
   AggregateArgs,
   AggregateResult,
@@ -15,14 +15,18 @@ import type {
   CreateArgs,
   CreateManyArgs,
   DeleteArgs,
+  D1Binding,
   FindManyArgs,
   GroupByArgs,
   GroupByResult,
   Model,
+  Unit,
+  UnitCreateArgs,
   UpdateArgs,
   UpsertArgs,
   WriteContext,
-  WriteExtras
+  WriteExtras,
+  WriteHooks
 } from "../../types"
 
 function isCompilable(item: BatchItem): item is Compilable {
@@ -120,28 +124,59 @@ async function collectOnWrite(ctx: ModelCtx, context: WriteContext): Promise<Ext
   return { before: [], after: toItems(out as BatchItem | readonly BatchItem[]) }
 }
 
-async function finishWrite(
+/** One deferred write: its context, its main statement, and the hook extras around it. */
+interface WritePlan {
+  readonly ctx: ModelCtx
+  readonly context: WriteContext
+  readonly before: BatchItem[]
+  readonly main: BatchItem
+  readonly after: BatchItem[]
+}
+
+async function buildWritePlan(
   ctx: ModelCtx,
   operation: WriteContext["operation"],
   data: unknown,
   main: BatchItem,
   where?: unknown,
   meta?: Record<string, unknown>
-): Promise<Record<string, unknown>[]> {
+): Promise<WritePlan> {
   const context: WriteContext = { table: ctx.table, operation, data, where, meta, scope: ctx.scope }
   const { before, after } = await collectOnWrite(ctx, context)
-  const statements = [...before, main, ...after]
-  // A single write with nothing to join is already atomic on every engine;
-  // run it straight through Kysely so no D1 binding is required.
-  const mainRows =
-    statements.length === 1
-      ? await executeRows(main)
-      : ((await runUnit(ctx, statements))[before.length] ?? [])
-  if (ctx.hooks?.afterWrite) {
-    await ctx.hooks.afterWrite({ ...context, rows: mainRows })
+  return { ctx, context, before, main, after }
+}
+
+/** Runs a sequence of write plans as one atomic unit, and decodes each main result. */
+async function runPlans(plans: readonly WritePlan[]): Promise<Record<string, unknown>[][]> {
+  if (plans.length === 0) return []
+  const statements: BatchItem[] = []
+  const mainAt: number[] = []
+  for (const plan of plans) {
+    mainAt.push(statements.length + plan.before.length)
+    statements.push(...plan.before, plan.main, ...plan.after)
   }
-  const decode = rowCodec(ctx.schema[ctx.table].columns as Record<string, unknown>, ctx.dialect).decode
-  return mainRows.map((row) => decode(row as Record<string, unknown>))
+
+  // A single statement with nothing to join is already atomic on every engine;
+  // run it straight through Kysely so no D1 binding is required.
+  const results =
+    statements.length === 1
+      ? [await executeRows(statements[0] as BatchItem)]
+      : await runUnit(plans[0].ctx, statements)
+
+  const out: Record<string, unknown>[][] = []
+  for (let i = 0; i < plans.length; i++) {
+    const plan = plans[i]
+    const mainRows = results[mainAt[i]] ?? []
+    if (plan.ctx.hooks?.afterWrite) {
+      await plan.ctx.hooks.afterWrite({ ...plan.context, rows: mainRows })
+    }
+    const decode = rowCodec(
+      plan.ctx.schema[plan.ctx.table].columns as Record<string, unknown>,
+      plan.ctx.dialect
+    ).decode
+    out.push(mainRows.map((row) => decode(row as Record<string, unknown>)))
+  }
+  return out
 }
 
 interface ExecutableWrite extends Compilable {
@@ -175,19 +210,43 @@ function scopedValues(ctx: ModelCtx, scalars: Record<string, unknown>): Record<s
   return scope ? { ...scalars, ...scope } : scalars
 }
 
+/** Builds the insert statement for one row, without running it. */
+function createPlan(
+  ctx: ModelCtx,
+  data: Record<string, unknown>,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const builder = ctx.db
+    .insertInto(ctx.table)
+    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, data)) as never)
+    .returningAll()
+  return buildWritePlan(ctx, "create", data, builder, undefined, meta)
+}
+
+/** Builds the insert statement for several rows, without running it. */
+function createManyPlan(
+  ctx: ModelCtx,
+  rows: readonly Record<string, unknown>[],
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const encode = rowCodec(cols, ctx.dialect).encode
+  const builder = ctx.db
+    .insertInto(ctx.table)
+    .values(rows.map((r) => encode(scopedValues(ctx, r))) as never)
+    .returningAll()
+  return buildWritePlan(ctx, "createMany", rows, builder, undefined, meta)
+}
+
 /** Inserts one row through the write pipeline; returns its deserialized row. */
 async function insertRow(
   ctx: ModelCtx,
   scalars: Record<string, unknown>,
   meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
-  const builder = ctx.db
-    .insertInto(ctx.table)
-    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, scalars)) as never)
-    .returningAll()
-  const [row] = await finishWrite(ctx, "create", scalars, builder, undefined, meta)
-  return row
+  const rows = await runPlans([await createPlan(ctx, scalars, meta)])
+  return rows[0]?.[0] as Record<string, unknown>
 }
 
 /** Inserts several rows through the write pipeline (nested `createMany`). */
@@ -197,13 +256,7 @@ async function insertRows(
   meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>[]> {
   if (rows.length === 0) return []
-  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
-  const encode = rowCodec(cols, ctx.dialect).encode
-  const builder = ctx.db
-    .insertInto(ctx.table)
-    .values(rows.map((r) => encode(scopedValues(ctx, r))) as never)
-    .returningAll()
-  return finishWrite(ctx, "createMany", rows, builder, undefined, meta)
+  return (await runPlans([await createManyPlan(ctx, rows, meta)]))[0] ?? []
 }
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
@@ -332,15 +385,168 @@ function requireSoftDelete(ctx: ModelCtx, operation: "remove" | "restore"): void
   }
 }
 
+/** Hides soft-deleted rows unless the caller opts in, shared by reads and writes. */
+function filterActive(ctx: ModelCtx, qb: any): any {
+  return ctx.softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
+}
+
+/** Builds the update statement, without running it. */
+function updatePlan(
+  ctx: ModelCtx,
+  where: unknown,
+  data: Record<string, unknown>,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  let qb: any = ctx.db.updateTable(ctx.table).set(buildUpdateSet(ctx, data))
+  qb = applyWhere(qb, where as never, ctx)
+  qb = filterActive(ctx, qb)
+  return buildWritePlan(ctx, "update", data, qb.returningAll(), where, meta)
+}
+
+/** Builds the upsert statement, without running it. */
+function upsertPlan(
+  ctx: ModelCtx,
+  on: unknown,
+  data: Record<string, unknown>,
+  update: Record<string, unknown> | undefined,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  const onCols = (Array.isArray(on) ? on : [on]).map(toSnakeCase) as string[]
+  const updateSet = update ? buildUpdateSet(ctx, update) : buildUpdateSet(ctx, data)
+  const scope = scopeOf(ctx)
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const builder = ctx.db
+    .insertInto(ctx.table)
+    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, data)) as never)
+    .onConflict((oc: any) => {
+      const apply = oc.columns(onCols).doUpdateSet(updateSet)
+      return scope ? apply.where((eb: any) => scopePredicate(eb, ctx)) : apply
+    })
+    .returningAll()
+  return buildWritePlan(ctx, "upsert", data, builder, undefined, meta)
+}
+
+/** Builds the soft-delete statement, without running it. */
+function removePlan(
+  ctx: ModelCtx,
+  where: unknown,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  requireSoftDelete(ctx, "remove")
+  let qb: any = ctx.db.updateTable(ctx.table).set({
+    [toSnakeCase(SOFT_DELETE_COLUMN)]: isSqliteLike(ctx.dialect)
+      ? serializeValueForColumn(
+          ctx.schema[ctx.table].columns[SOFT_DELETE_COLUMN],
+          new Date()
+        )
+      : new Date()
+  } as never)
+  qb = applyWhere(qb, where as never, ctx)
+  qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+  return buildWritePlan(ctx, "remove", where, qb.returningAll(), where, meta)
+}
+
+/** Builds the restore statement, without running it. */
+function restorePlan(
+  ctx: ModelCtx,
+  where: unknown,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  requireSoftDelete(ctx, "restore")
+  let qb: any = ctx.db.updateTable(ctx.table).set({ [toSnakeCase(SOFT_DELETE_COLUMN)]: null } as never)
+  qb = applyWhere(qb, where as never, ctx)
+  qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is not", null)
+  return buildWritePlan(ctx, "restore", where, qb.returningAll(), where, meta)
+}
+
+/** Builds the hard-delete statement, without running it. */
+function destroyPlan(
+  ctx: ModelCtx,
+  where: unknown,
+  meta?: Record<string, unknown>
+): Promise<WritePlan> {
+  let qb: any = ctx.db.deleteFrom(ctx.table)
+  qb = applyWhere(qb, where as never, ctx)
+  return buildWritePlan(ctx, "destroy", where, qb.returningAll(), where, meta)
+}
+
+/**
+ * A queue of deferred writes. `commit()` runs them all in one atomic unit and
+ * returns each write's returned rows, in queue order.
+ */
+export function createUnit<const S extends OrmSchema, Scoped extends string = never>(
+  db: Kysely<InferDatabase<S>>,
+  schema: S,
+  options?: {
+    dialect?: SqlDialect
+    scope?: Record<Scoped, unknown>
+    hooks?: WriteHooks
+    d1?: D1Binding
+  }
+): Unit<S, Scoped> {
+  const dialect = options?.dialect ?? "postgres"
+  const plans: Array<Promise<WritePlan>> = []
+  const unit: Record<string, unknown> = {}
+
+  const ctxFor = (table: TableName<S>): ModelCtx<S, TableName<S>> => ({
+    db,
+    schema,
+    table,
+    softDelete: schema[table].softDelete !== false,
+    dialect,
+    scope: options?.scope,
+    hooks: options?.hooks,
+    d1: options?.d1
+  })
+
+  for (const table of Object.keys(schema) as TableName<S>[]) {
+    unit[table] = {
+      create: ({ data, meta }: UnitCreateArgs<S, TableName<S>, Scoped>) => {
+        plans.push(createPlan(ctxFor(table), data as Record<string, unknown>, meta))
+      },
+      createMany: ({ data, meta }: CreateManyArgs<S, TableName<S>, Scoped>) => {
+        plans.push(
+          createManyPlan(ctxFor(table), data as readonly Record<string, unknown>[], meta)
+        )
+      },
+      update: ({ where, data, meta }: UpdateArgs<S, TableName<S>>) => {
+        plans.push(updatePlan(ctxFor(table), where, data as Record<string, unknown>, meta))
+      },
+      upsert: ({ on, data, update, meta }: UpsertArgs<S, TableName<S>, Scoped>) => {
+        plans.push(
+          upsertPlan(
+            ctxFor(table),
+            on,
+            data as Record<string, unknown>,
+            update as Record<string, unknown> | undefined,
+            meta
+          )
+        )
+      },
+      remove: ({ where, meta }: DeleteArgs<S, TableName<S>>) => {
+        plans.push(removePlan(ctxFor(table), where, meta))
+      },
+      restore: ({ where, meta }: DeleteArgs<S, TableName<S>>) => {
+        plans.push(restorePlan(ctxFor(table), where, meta))
+      },
+      destroy: ({ where, meta }: DeleteArgs<S, TableName<S>>) => {
+        plans.push(destroyPlan(ctxFor(table), where, meta))
+      }
+    }
+  }
+
+  const commit = async (): Promise<Array<Array<Record<string, unknown>>>> => {
+    const queued = plans.splice(0)
+    return runPlans(await Promise.all(queued))
+  }
+
+  return { ...unit, commit } as Unit<S, Scoped>
+}
+
 export function createModel<const S extends OrmSchema, T extends TableName<S>>(
   ctx: ModelCtx<S, T>
 ): Model<S, T> {
-  const { db, schema, table, softDelete } = ctx
-  const filterActive = (qb: any) =>
-    softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
-  const columns = schema[table].columns as Record<string, unknown>
-  // built once per model: the hot path must not walk zod internals per row.
-  const { encode: writeInput } = rowCodec(columns, ctx.dialect)
+  const { db, schema, table } = ctx
 
   return {
     findMany: async (args?: FindManyArgs<S, T>) => {
@@ -354,7 +560,7 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       let qb: any = db.selectFrom(table)
       qb = qb.select(db.fn.countAll().as("count"))
       qb = applyWhere(qb, (args?.where ?? {}) as never, ctx)
-      if (!args?.includeDeleted) qb = filterActive(qb)
+      if (!args?.includeDeleted) qb = filterActive(ctx, qb)
       const rows = await qb.execute()
       return Number(rows[0]?.count ?? 0)
     },
@@ -395,55 +601,25 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
     createMany: async ({ data, meta }: CreateManyArgs<S, T>) => {
       return (await insertRows(ctx, data as readonly Record<string, unknown>[], meta)) as never
     },
-    update: async ({ where, data, meta }: UpdateArgs<S, T>) => {
-      let qb: any = db.updateTable(table).set(buildUpdateSet(ctx, data as Record<string, unknown>))
-      qb = applyWhere(qb, where as never, ctx)
-      qb = filterActive(qb)
-      const rows = await finishWrite(ctx, "update", data, qb.returningAll(), where, meta)
-      return rows as never
-    },
-    upsert: async ({ on, data, update, meta }: UpsertArgs<S, T>) => {
-      const onCols = (Array.isArray(on) ? on : [on]).map(toSnakeCase) as string[]
-      const updateSet = update
-        ? buildUpdateSet(ctx, update as Record<string, unknown>)
-        : buildUpdateSet(ctx, data as Record<string, unknown>)
-      const scope = scopeOf(ctx)
-      const builder = db
-        .insertInto(table)
-        .values(writeInput(scopedValues(ctx, data as Record<string, unknown>)) as never)
-        .onConflict((oc: any) => {
-          const apply = oc.columns(onCols).doUpdateSet(updateSet)
-          return scope ? apply.where((eb: any) => scopePredicate(eb, ctx)) : apply
-        })
-        .returningAll()
-      const [row] = await finishWrite(ctx, "upsert", data, builder, undefined, meta)
-      return row as never
-    },
-    remove: async ({ where, meta }: DeleteArgs<S, T>) => {
-      requireSoftDelete(ctx, "remove")
-      let qb: any = db.updateTable(table).set({
-        [toSnakeCase(SOFT_DELETE_COLUMN)]: isSqliteLike(ctx.dialect)
-          ? serializeValueForColumn(schema[table].columns[SOFT_DELETE_COLUMN], new Date())
-          : new Date()
-      } as never)
-      qb = applyWhere(qb, where as never, ctx)
-      qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
-      const rows = await finishWrite(ctx, "remove", where, qb.returningAll(), where, meta)
-      return rows as never
-    },
-    restore: async ({ where, meta }: DeleteArgs<S, T>) => {
-      requireSoftDelete(ctx, "restore")
-      let qb: any = db.updateTable(table).set({ [toSnakeCase(SOFT_DELETE_COLUMN)]: null } as never)
-      qb = applyWhere(qb, where as never, ctx)
-      qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is not", null)
-      const rows = await finishWrite(ctx, "restore", where, qb.returningAll(), where, meta)
-      return rows as never
-    },
-    destroy: async ({ where, meta }: DeleteArgs<S, T>) => {
-      let qb: any = db.deleteFrom(table)
-      qb = applyWhere(qb, where as never, ctx)
-      const rows = await finishWrite(ctx, "destroy", where, qb.returningAll(), where, meta)
-      return rows as never
-    }
+    update: async ({ where, data, meta }: UpdateArgs<S, T>) =>
+      (await runPlans([await updatePlan(ctx, where, data as Record<string, unknown>, meta)]))[0] as never,
+    upsert: async ({ on, data, update, meta }: UpsertArgs<S, T>) =>
+      (
+        await runPlans([
+          await upsertPlan(
+            ctx,
+            on,
+            data as Record<string, unknown>,
+            update as Record<string, unknown> | undefined,
+            meta
+          )
+        ])
+      )[0]?.[0] as never,
+    remove: async ({ where, meta }: DeleteArgs<S, T>) =>
+      (await runPlans([await removePlan(ctx, where, meta)]))[0] as never,
+    restore: async ({ where, meta }: DeleteArgs<S, T>) =>
+      (await runPlans([await restorePlan(ctx, where, meta)]))[0] as never,
+    destroy: async ({ where, meta }: DeleteArgs<S, T>) =>
+      (await runPlans([await destroyPlan(ctx, where, meta)]))[0] as never
   } as Model<S, T>
 }
