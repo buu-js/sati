@@ -313,15 +313,15 @@ try {
 
 ## Transactions
 
-There are two primitives: `transaction`, a callback-based transaction, and `batch`, a list of statements run atomically. They exist because the three engines disagree on what "atomic" means.
+There are three primitives: `transaction`, a callback-based transaction; `batch`, a list of raw Kysely statements run atomically; and `unit`, a queue of model writes run atomically. They exist because the three engines disagree on what "atomic" means.
 
-| Engine            | `transaction(fn)`                          | `batch(queries)`              |
-| ----------------- | ------------------------------------------ | ----------------------------- |
-| Postgres          | real `db.transaction()`                    | one `db.transaction()`        |
-| SQLite            | real `db.transaction()`                    | one `db.transaction()`        |
-| Cloudflare D1     | no-op (each write auto-commits)            | `env.DB.batch([...])` (atomic) |
+| Engine            | `transaction(fn)`                          | `batch(queries)`              | `unit()`                      |
+| ----------------- | ------------------------------------------ | ----------------------------- | ----------------------------- |
+| Postgres          | real `db.transaction()`                    | one `db.transaction()`        | one `db.transaction()`        |
+| SQLite            | real `db.transaction()`                    | one `db.transaction()`        | one `db.transaction()`        |
+| Cloudflare D1     | no-op (each write auto-commits)            | `env.DB.batch([...])` (atomic) | `env.DB.batch([...])` (atomic) |
 
-The design: `transaction` is the natural fit for Postgres and SQLite, which support interactive transactions. D1 has none — it only offers `env.DB.batch`, which runs a list of prepared statements in one SQLite transaction. So `transaction` falls back to a no-op on D1, and `batch` is the one primitive that is atomic everywhere.
+The design: `transaction` is the natural fit for Postgres and SQLite, which support interactive transactions. D1 has none — it only offers `env.DB.batch`, which runs a list of prepared statements in one SQLite transaction. So `transaction` falls back to a no-op on D1, and `batch` and `unit` are the primitives that are atomic everywhere.
 
 ### `transaction`
 
@@ -355,6 +355,28 @@ const results = await orm.batch([
 ```
 
 The result is one entry per query; its shape is engine-specific (`D1Result` on D1, `QueryResult` on the others), so it is typed as `unknown[]`. `batch` on D1 throws if you did not pass `d1` in `createOrm`.
+
+### `unit`
+
+`unit` collects model writes and runs them all in one atomic unit on `commit()`. Unlike `batch`, which takes raw Kysely queries, `unit` writes go through the full model pipeline: scope is stamped, columns are encoded, and write hooks fire.
+
+```ts
+const unit = orm.unit()
+unit.user.create({ data: { name: "alice" } })
+unit.post.createMany({
+  data: [
+    { user_id: 1, title: "p1" },
+    { user_id: 1, title: "p2" }
+  ]
+})
+unit.user.update({ where: { id: 1 }, data: { name: "renamed" } })
+
+const results = await unit.commit()
+```
+
+Queued methods are `create`, `createMany`, `upsert`, `update`, `remove`, `restore`, and `destroy`. Nothing runs until `commit()`. `commit()` returns one entry per queued write, in queue order, each an array of that write's returned rows. On D1 the unit maps to one `env.DB.batch`, so a unit of more than one write needs `d1: env.DB` in `createOrm`; on Postgres and SQLite it maps to one transaction. A failure aborts every write.
+
+Writes are deferred, so a result from one write cannot feed the next. Read any id or value you need up front. Nested relation writes are not queued: each child row must be its own `unit.<table>.create` or `createMany`.
 
 ## Migrations
 
@@ -686,7 +708,7 @@ Scalar columns are required. Relation fields are optional so the same schema val
 | `relations(table, rels)`| Attach relations to a table (pass the result into `combine`) |
 | `many(table, opts)` / `one(table, opts)` | Declare a to-many / to-one relation to another table object |
 | `combine(tables)`            | Assemble tables into a schema; validates cross-table relations |
-| `createOrm(db, schema, opts)` | Build the ORM: models, `transaction`, `batch`, `zod`, `db`, `withScope` |
+| `createOrm(db, schema, opts)` | Build the ORM: models, `transaction`, `batch`, `unit`, `zod`, `db`, `withScope` |
 | `createOrm(db, schema, { scope })` | Bind a scope at creation; scope keys become optional on writes |
 | `orm.withScope(scope)`      | Derive an orm bound to a fresh scope, sharing db and hooks |
 | `orm.beforeWrite` / `orm.afterWrite` hooks | Extend writes: `beforeWrite` statements join the atomic unit, `afterWrite` runs post-commit |
@@ -694,6 +716,7 @@ Scalar columns are required. Relation fields are optional so the same schema val
 | `createZodSchema(schema)`   | Emit a `z.object` per model                           |
 | `orm.transaction(fn)`       | Run `fn` in a transaction (real on pg/sqlite, no-op on D1) |
 | `orm.batch(queries)`        | Run Kysely queries atomically (`D1.batch` on D1, a transaction elsewhere) |
+| `orm.unit()`                | Queue model writes and run them in one atomic unit on `commit()` |
 | `generateSql(schema, opts)` | Emit `CREATE TABLE` DDL from the schema (migration entry) |
 | `diffSql(prev, next, opts)` | Emit `ALTER`/`CREATE`/`DROP` SQL between two schemas (migration entry) |
 | `push(db, schema, opts)`    | Apply the schema diff to a live DB, journaling it (migration entry) |

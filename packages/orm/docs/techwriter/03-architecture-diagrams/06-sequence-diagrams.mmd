@@ -1,0 +1,75 @@
+## findMany with include
+
+```mermaid
+sequenceDiagram
+  participant App as Application
+  participant Model as Model.findMany
+  participant Loader as loadRows
+  participant Where as applyWhere
+  participant DB as Database
+
+  App->>Model: findMany({ where, include })
+  Model->>Loader: loadRows(ctx, args)
+  Loader->>Where: applyWhere(query, where, ctx)
+  Where-->>Loader: filtered query
+  Loader->>DB: SELECT root rows
+  DB-->>Loader: root rows
+  Loader->>DB: SELECT children WHERE fk IN (root keys)
+  DB-->>Loader: child rows
+  Loader->>Loader: decode and group children in memory
+  Loader-->>App: rows with relation arrays or null
+```
+
+## Nested create with write hooks
+
+```mermaid
+sequenceDiagram
+  participant App as Application
+  participant Model as Model.create
+  participant Tx as Transaction
+  participant Hooks as beforeWrite
+  participant DB as Database
+
+  App->>Model: create({ data: parent + posts })
+  Model->>Tx: begin transaction (not on D1)
+  Model->>Hooks: beforeWrite(parent context)
+  Hooks-->>Model: before and after statements
+  Model->>DB: execute before statements and INSERT parent
+  DB-->>Model: parent row
+  Model->>Hooks: beforeWrite(child context with meta)
+  Hooks-->>Model: child statements
+  Model->>DB: INSERT child rows with parent key
+  DB-->>Model: child rows
+  Model->>Tx: commit
+  Model->>Hooks: afterWrite with returned rows
+  Model-->>App: parent row with nested children
+```
+
+## CLI migrate
+
+```mermaid
+sequenceDiagram
+  participant User as Operator
+  participant CLI as sati-orm
+  participant Schema as Schema module
+  participant Bridge as migration bridge
+  participant FS as Migration folder
+  participant SQL as diffSql
+
+  User->>CLI: migrate --schema ./schema.mjs --dialect sqlite --dir ./migrations
+  CLI->>Schema: dynamic import()
+  Schema-->>CLI: schema export
+  CLI->>Bridge: nextMigrationFile(dir, schema, options)
+  Bridge->>FS: read .sql names and latest .json snapshot
+  FS-->>Bridge: previous snapshot
+  Bridge->>SQL: diffSql(previous, schema, options)
+  SQL-->>Bridge: SQL statements
+  alt no statements
+    Bridge-->>CLI: null
+    CLI-->>User: Schema matches the folder. No migration written.
+  else statements exist
+    Bridge-->>CLI: MigrationFile
+    CLI->>FS: write NNNN_dialect.sql and NNNN_dialect.json
+    CLI-->>User: Wrote <path>
+  end
+```

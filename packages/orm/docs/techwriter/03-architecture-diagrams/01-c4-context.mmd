@@ -1,0 +1,16 @@
+flowchart LR
+  dev["Application developer"]
+  app["Calling application"]
+  orm["@buujs/sati-orm"]
+  cli["sati-orm CLI"]
+  db["Postgres, SQLite, or Cloudflare D1"]
+  files["Migration folder (.sql + .json)"]
+  operator["CI or deployment operator"]
+
+  dev -->|defines schema| app
+  app -->|uses API| orm
+  dev -->|runs generate or migrate| cli
+  orm -->|queries through Kysely| db
+  operator -->|applies SQL files| files
+  cli -->|writes migration files| files
+  files -->|applies statements| db

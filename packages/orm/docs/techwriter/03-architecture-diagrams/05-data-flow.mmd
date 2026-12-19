@@ -1,0 +1,20 @@
+flowchart LR
+  appSchema["Application schema"] --> combine["combine()"]
+  combine --> ormSchema["OrmSchema"]
+  ormSchema --> createOrm["createOrm()"]
+  createOrm --> modelApi["Model methods"]
+  modelApi --> queryBuild["Kysely query or write plan"]
+  queryBuild --> codec["column.ts encode and decode"]
+  queryBuild --> engine["Postgres, SQLite, or D1"]
+  engine --> codec
+  codec --> result["Typed rows"]
+
+  ormSchema --> snapshot["schemaSnapshot()"]
+  snapshot --> diff["diffSql()"]
+  diff --> ddl["SQL statements"]
+  ddl --> engine
+  ddl --> fileBridge["writeMigrationFile()"]
+  fileBridge --> migrationFiles["NNNN_dialect.sql + .json"]
+  snapshot --> push["push()"]
+  push --> journal["_sati_schema"]
+  push --> engine

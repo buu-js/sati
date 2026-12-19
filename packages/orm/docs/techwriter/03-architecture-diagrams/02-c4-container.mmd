@@ -1,0 +1,31 @@
+flowchart TD
+  subgraph package["@buujs/sati-orm"]
+    root["Root entry: schema, types, runtime, zod, errors"]
+    mig["Migration entry: generateSql, diffSql, push, bridge"]
+    cliMod["CLI entry: run()"]
+    bin["sati-orm binary"]
+  end
+
+  subgraph external["External components"]
+    kysely["Kysely"]
+    zod["Zod"]
+    fs["Node.js fs"]
+    pg["Postgres"]
+    sqlite["SQLite"]
+    d1["Cloudflare D1"]
+  end
+
+  app["Application code"] --> root
+  app --> mig
+  bin --> cliMod
+  cliMod --> mig
+  root --> kysely
+  root --> zod
+  mig --> kysely
+  mig --> zod
+  mig --> fs
+  cliMod --> fs
+  kysely --> pg
+  kysely --> sqlite
+  kysely --> d1
+  app -->|raw D1 binding| d1

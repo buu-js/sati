@@ -1,0 +1,43 @@
+## Write operation pipeline
+
+```mermaid
+flowchart TD
+  start["Model write call"] --> build["Build WritePlan and main statement"]
+  build --> hook["beforeWrite context: table, operation, data, where, meta, scope"]
+  hook --> extras{"Hook output"}
+  extras -->|before/after object| before["Collect before and after statements"]
+  extras -->|bare statement or array| afterOnly["Treat as after statements"]
+  extras -->|nothing| noExtra["No extra statements"]
+  before --> unit["Run before, main, after in one atomic unit"]
+  afterOnly --> unit
+  noExtra --> unit
+  unit --> engine{"Dialect"}
+  engine -->|postgres or sqlite| tx["db.transaction()"]
+  engine -->|d1| batch["d1.batch() with raw binding"]
+  tx --> result{"Success"}
+  batch --> result
+  result -->|yes| decode["Decode rows and run afterWrite"]
+  result -->|unique error| unique["Throw UniqueViolation"]
+  result -->|other error| rethrow["Rethrow original error"]
+  decode --> done["Return rows"]
+```
+
+## Schema change decision
+
+```mermaid
+flowchart TD
+  start["Generate SQL for old and new schema"] --> compare{"Schemas equal?"}
+  compare -->|yes| none["Return empty SQL"]
+  compare -->|no| classify{"Change type"}
+  classify -->|add or drop table, column, index| emit["Emit CREATE, ALTER, or DROP"]
+  classify -->|column type, nullability, or default| dialect{"Dialect"}
+  dialect -->|postgres| emitAlter["Emit ALTER COLUMN"]
+  dialect -->|sqlite or d1| rebuild["Throw: requires a table rebuild"]
+  classify -->|check change| dialectCheck{"Dialect"}
+  dialectCheck -->|postgres| emitCheck["Emit ADD or DROP CONSTRAINT"]
+  dialectCheck -->|sqlite or d1| rebuild
+  classify -->|foreign key or primary key or unique| emit
+  emit --> output["Return SQL statements"]
+  emitAlter --> output
+  emitCheck --> output
+```

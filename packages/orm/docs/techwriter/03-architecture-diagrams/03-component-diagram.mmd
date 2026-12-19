@@ -1,0 +1,44 @@
+flowchart TD
+  subgraph schemaLayer["Schema layer"]
+    schema["schema.ts: defineTable, relations, combine"]
+    types["types.ts: args, results, Model, Orm"]
+  end
+
+  subgraph runtimeLayer["Runtime layer"]
+    createOrm["runtime/index.ts: createOrm"]
+    model["runtime/model/index.ts: createModel, createUnit"]
+    where["where.ts: applyWhere, scope, soft delete"]
+    include["include.ts: loadRows, relation batching"]
+    aggregate["aggregate.ts: runAggregate, runGroupBy"]
+    zodGen["runtime/zod.ts: createZodSchema"]
+    query["runtime/query.ts: statement classification"]
+  end
+
+  subgraph support["Shared support"]
+    column["column.ts: type map, codec, snake_case"]
+    errors["errors.ts: UniqueViolation"]
+  end
+
+  subgraph migrationLayer["Migration layer"]
+    sql["migration/sql.ts: DDL, diff, push, snapshot"]
+    bridge["migration/bridge.ts: migration files"]
+    cli["cli.ts: run(argv)"]
+  end
+
+  createOrm --> model
+  createOrm --> zodGen
+  model --> where
+  model --> include
+  model --> aggregate
+  model --> query
+  model --> errors
+  where --> column
+  include --> column
+  model --> column
+  schema --> types
+  createOrm --> schema
+  sql --> schema
+  sql --> column
+  bridge --> sql
+  cli --> bridge
+  cli --> sql

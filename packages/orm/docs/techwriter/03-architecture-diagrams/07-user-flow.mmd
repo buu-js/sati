@@ -1,0 +1,17 @@
+flowchart TD
+  start["Developer starts"] --> install["Install @buujs/sati-orm, kysely, zod, and a driver"]
+  install --> define["Define tables and relations"]
+  define --> combine["Assemble schema with combine()"]
+  combine --> wire["Create Kysely instance and call createOrm()"]
+  wire --> work{"Choose work"}
+  work -->|Query| query["Call findMany, findOne, count, aggregate, groupBy"]
+  work -->|Write| write["Call create, createMany, update, upsert, remove, restore, destroy"]
+  work -->|Transactions| tx["Use transaction, batch, or unit"]
+  work -->|Migrations| cli["Run sati-orm generate or migrate"]
+  query --> result["Typed result or visible error"]
+  write --> result
+  tx --> result
+  cli --> files["SQL output or migration files"]
+  files --> apply["Apply SQL through wrangler, migration tool, or CI"]
+  apply --> done["Database schema updated"]
+  result --> done

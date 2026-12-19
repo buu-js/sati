@@ -1,0 +1,62 @@
+erDiagram
+  ORM_SCHEMA ||--o{ TABLE_DEF : contains
+  TABLE_DEF ||--o{ COLUMN_DEF : declares
+  TABLE_DEF ||--o{ RELATION_DEF : attaches
+  TABLE_DEF ||--o{ INDEX_DEF : declares
+  TABLE_DEF ||--o{ CHECK_DEF : declares
+  TABLE_DEF ||--o| SNAPSHOT_TABLE : normalizes_to
+
+  COLUMN_DEF {
+    string name
+    string zodType
+    boolean nullable
+  }
+
+  COLUMN_DEF ||--o| COLUMN_META : has
+  COLUMN_META {
+    boolean primaryKey
+    boolean unique
+    boolean autoIncrement
+    string type
+    string default
+    boolean index
+  }
+
+  RELATION_DEF {
+    string name
+    string table
+    string type
+    string from
+    string to
+    string onDelete
+    string onUpdate
+  }
+
+  INDEX_DEF {
+    string name
+    string columns
+    string expression
+    string where
+    boolean unique
+  }
+
+  CHECK_DEF {
+    string name
+    string expr
+  }
+
+  SNAPSHOT_TABLE {
+    string tableName
+    string primaryKey
+    string columns
+    string indexes
+    string checks
+    string fks
+  }
+
+  MIGRATION_FILE ||--|| SNAPSHOT_TABLE : stores
+  MIGRATION_FILE {
+    string name
+    string sql
+    string snapshot
+  }
