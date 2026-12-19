@@ -1,8 +1,7 @@
 import type { Kysely } from "kysely"
 import { applyOrderBy } from "./include"
-import { applyWhere } from "./where"
+import { applyWhere, filterActive } from "./where"
 import { toSnakeCase } from "../../column"
-import { SOFT_DELETE_COLUMN } from "../../schema"
 import type { ModelCtx } from "../../schema"
 import type { AggregateArgs, GroupByArgs } from "../../types"
 
@@ -76,8 +75,7 @@ export async function runAggregate(
   let qb: any = ctx.db.selectFrom(ctx.table)
   qb = qb.select(selects)
   qb = applyWhere(qb, args.where ?? {}, ctx)
-  if (ctx.softDelete && !args.includeDeleted)
-    qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+  if (!args.includeDeleted) qb = filterActive(ctx, qb)
   const row = await qb.executeTakeFirst()
   return shape(row)
 }
@@ -94,8 +92,7 @@ export async function runGroupBy(
   qb = qb.select([...byPhysical, ...selects])
   qb = qb.groupBy(byPhysical)
   qb = applyWhere(qb, args.where ?? {}, ctx)
-  if (ctx.softDelete && !args.includeDeleted)
-    qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+  if (!args.includeDeleted) qb = filterActive(ctx, qb)
   if (args.orderBy) qb = applyOrderBy(qb, args.orderBy)
 
   const rows: RowRecord[] = await qb.execute()

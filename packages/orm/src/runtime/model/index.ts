@@ -1,10 +1,11 @@
 import { sql } from "kysely"
-import type { CompiledQuery, Compilable, Kysely } from "kysely"
+import type { CompiledQuery, Kysely } from "kysely"
+import { isCompilable, isExecutable } from "../query"
 import { runAggregate, runGroupBy } from "./aggregate"
 import { toSnakeCase, rowCodec, serializeValueForColumn, isSqliteLike } from "../../column"
 import { SOFT_DELETE_COLUMN } from "../../schema"
 import { loadRows } from "./include"
-import { applyWhere, scopeOf, scopePredicate } from "./where"
+import { applyWhere, scopeOf, scopePredicate, filterActive } from "./where"
 import { mapUniqueError } from "../../errors"
 import type { InferDatabase, ModelCtx, OrmSchema, SqlDialect, TableName } from "../../schema"
 import type {
@@ -29,20 +30,23 @@ import type {
   WriteHooks
 } from "../../types"
 
-function isCompilable(item: BatchItem): item is Compilable {
-  return (
-    typeof item === "object" &&
-    item !== null &&
-    "compile" in item &&
-    typeof item.compile === "function"
-  )
-}
-
 /** D1 batch returns engine-shaped results; this reads the rows field safely. */
 function rowsOf(result: unknown): unknown[] {
   if (typeof result !== "object" || result === null || !("results" in result)) return []
   const rows = result.results
   return Array.isArray(rows) ? rows : []
+}
+
+/** Runs compiled queries sequentially against one executor, returning each result's rows. */
+async function executeQueries(
+  executor: Kysely<any>,
+  queries: readonly CompiledQuery[]
+): Promise<unknown[][]> {
+  const out: unknown[][] = []
+  for (const q of queries) {
+    out.push((await executor.executeQuery(q)).rows)
+  }
+  return out
 }
 
 /** Returns each statement's returned rows, in order, from one atomic unit. */
@@ -66,27 +70,14 @@ async function runUnit(
       const results = await d1.batch(prepared)
       return results.map(rowsOf)
     }
-    // Already inside a transaction (nested create): run sequentially, still atomic.
-    if (ctx.inTransaction) {
-      const out: unknown[][] = []
-      for (const c of compiled) {
-        if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
-        out.push((await ctx.db.executeQuery(c)).rows as unknown[])
-      }
-      return out
-    }
-    const mustCompile: CompiledQuery[] = []
-    for (const c of compiled) {
+    // Non-D1: every item must be a Kysely query.
+    const queries = compiled.map((c) => {
       if (!c) throw new Error("orm write outside D1 only accepts Kysely queries")
-      mustCompile.push(c)
-    }
-    return ctx.db.transaction().execute(async (trx) => {
-      const out: unknown[][] = []
-      for (const c of mustCompile) {
-        out.push((await trx.executeQuery(c)).rows as unknown[])
-      }
-      return out
+      return c
     })
+    // Already inside a transaction (nested create): run sequentially, still atomic.
+    if (ctx.inTransaction) return executeQueries(ctx.db, queries)
+    return ctx.db.transaction().execute((trx) => executeQueries(trx, queries))
   } catch (err) {
     throw mapUniqueError(err)
   }
@@ -179,16 +170,9 @@ async function runPlans(plans: readonly WritePlan[]): Promise<Record<string, unk
   return out
 }
 
-interface ExecutableWrite extends Compilable {
-  execute(): Promise<unknown[]>
-}
-
-function isExecutable(item: BatchItem): item is ExecutableWrite {
-  return (
-    isCompilable(item) &&
-    "execute" in item &&
-    typeof (item as { execute?: unknown }).execute === "function"
-  )
+/** Runs one write plan through the pipeline and returns its decoded rows. */
+async function runPlan(plan: Promise<WritePlan>): Promise<Record<string, unknown>[]> {
+  return (await runPlans([await plan]))[0] ?? []
 }
 
 /** Runs one compilable statement and returns the rows it returned. */
@@ -210,16 +194,22 @@ function scopedValues(ctx: ModelCtx, scalars: Record<string, unknown>): Record<s
   return scope ? { ...scalars, ...scope } : scalars
 }
 
+/** Encodes a write payload for the dialect, overlaying the scope. */
+function scopedEncoder(ctx: ModelCtx): (data: Record<string, unknown>) => Record<string, unknown> {
+  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
+  const encode = rowCodec(cols, ctx.dialect).encode
+  return (data) => encode(scopedValues(ctx, data))
+}
+
 /** Builds the insert statement for one row, without running it. */
 function createPlan(
   ctx: ModelCtx,
   data: Record<string, unknown>,
   meta?: Record<string, unknown>
 ): Promise<WritePlan> {
-  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
   const builder = ctx.db
     .insertInto(ctx.table)
-    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, data)) as never)
+    .values(scopedEncoder(ctx)(data) as never)
     .returningAll()
   return buildWritePlan(ctx, "create", data, builder, undefined, meta)
 }
@@ -230,11 +220,10 @@ function createManyPlan(
   rows: readonly Record<string, unknown>[],
   meta?: Record<string, unknown>
 ): Promise<WritePlan> {
-  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
-  const encode = rowCodec(cols, ctx.dialect).encode
+  const encode = scopedEncoder(ctx)
   const builder = ctx.db
     .insertInto(ctx.table)
-    .values(rows.map((r) => encode(scopedValues(ctx, r))) as never)
+    .values(rows.map(encode) as never)
     .returningAll()
   return buildWritePlan(ctx, "createMany", rows, builder, undefined, meta)
 }
@@ -245,8 +234,8 @@ async function insertRow(
   scalars: Record<string, unknown>,
   meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const rows = await runPlans([await createPlan(ctx, scalars, meta)])
-  return rows[0]?.[0] as Record<string, unknown>
+  const rows = await runPlan(createPlan(ctx, scalars, meta))
+  return rows[0] as Record<string, unknown>
 }
 
 /** Inserts several rows through the write pipeline (nested `createMany`). */
@@ -256,7 +245,7 @@ async function insertRows(
   meta?: Record<string, unknown>
 ): Promise<Record<string, unknown>[]> {
   if (rows.length === 0) return []
-  return (await runPlans([await createManyPlan(ctx, rows, meta)]))[0] ?? []
+  return runPlan(createManyPlan(ctx, rows, meta))
 }
 
 const ATOMIC_KEYS = ["increment", "decrement", "multiply", "divide"] as const
@@ -294,15 +283,20 @@ function atomicExpr(column: string, ops: Record<string, unknown>): any {
   return expr
 }
 
+/** Serializes a column value for sqlite/d1; postgres passes it through unchanged. */
+function serializeColumn(ctx: ModelCtx, column: string, value: unknown): unknown {
+  return isSqliteLike(ctx.dialect)
+    ? serializeValueForColumn(ctx.schema[ctx.table]?.columns?.[column], value)
+    : value
+}
+
 // Translates update data with atomic operators into a Kysely set object.
 function buildUpdateSet(ctx: ModelCtx, data: Record<string, unknown>): any {
   const set: Record<string, unknown> = {}
   for (const [column, value] of Object.entries(data)) {
     set[toSnakeCase(column)] = isAtomicOps(value)
       ? atomicExpr(column, value)
-      : isSqliteLike(ctx.dialect)
-        ? serializeValueForColumn(ctx.schema[ctx.table]?.columns?.[column], value)
-        : value
+      : serializeColumn(ctx, column, value)
   }
   return set
 }
@@ -385,11 +379,6 @@ function requireSoftDelete(ctx: ModelCtx, operation: "remove" | "restore"): void
   }
 }
 
-/** Hides soft-deleted rows unless the caller opts in, shared by reads and writes. */
-function filterActive(ctx: ModelCtx, qb: any): any {
-  return ctx.softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
-}
-
 /** Builds the update statement, without running it. */
 function updatePlan(
   ctx: ModelCtx,
@@ -414,10 +403,9 @@ function upsertPlan(
   const onCols = (Array.isArray(on) ? on : [on]).map(toSnakeCase) as string[]
   const updateSet = update ? buildUpdateSet(ctx, update) : buildUpdateSet(ctx, data)
   const scope = scopeOf(ctx)
-  const cols = ctx.schema[ctx.table].columns as Record<string, unknown>
   const builder = ctx.db
     .insertInto(ctx.table)
-    .values(rowCodec(cols, ctx.dialect).encode(scopedValues(ctx, data)) as never)
+    .values(scopedEncoder(ctx)(data) as never)
     .onConflict((oc: any) => {
       const apply = oc.columns(onCols).doUpdateSet(updateSet)
       return scope ? apply.where((eb: any) => scopePredicate(eb, ctx)) : apply
@@ -434,12 +422,7 @@ function removePlan(
 ): Promise<WritePlan> {
   requireSoftDelete(ctx, "remove")
   let qb: any = ctx.db.updateTable(ctx.table).set({
-    [toSnakeCase(SOFT_DELETE_COLUMN)]: isSqliteLike(ctx.dialect)
-      ? serializeValueForColumn(
-          ctx.schema[ctx.table].columns[SOFT_DELETE_COLUMN],
-          new Date()
-        )
-      : new Date()
+    [toSnakeCase(SOFT_DELETE_COLUMN)]: serializeColumn(ctx, SOFT_DELETE_COLUMN, new Date())
   } as never)
   qb = applyWhere(qb, where as never, ctx)
   qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
@@ -602,24 +585,24 @@ export function createModel<const S extends OrmSchema, T extends TableName<S>>(
       return (await insertRows(ctx, data as readonly Record<string, unknown>[], meta)) as never
     },
     update: async ({ where, data, meta }: UpdateArgs<S, T>) =>
-      (await runPlans([await updatePlan(ctx, where, data as Record<string, unknown>, meta)]))[0] as never,
+      (await runPlan(updatePlan(ctx, where, data as Record<string, unknown>, meta))) as never,
     upsert: async ({ on, data, update, meta }: UpsertArgs<S, T>) =>
       (
-        await runPlans([
-          await upsertPlan(
+        await runPlan(
+          upsertPlan(
             ctx,
             on,
             data as Record<string, unknown>,
             update as Record<string, unknown> | undefined,
             meta
           )
-        ])
-      )[0]?.[0] as never,
+        )
+      )[0] as never,
     remove: async ({ where, meta }: DeleteArgs<S, T>) =>
-      (await runPlans([await removePlan(ctx, where, meta)]))[0] as never,
+      (await runPlan(removePlan(ctx, where, meta))) as never,
     restore: async ({ where, meta }: DeleteArgs<S, T>) =>
-      (await runPlans([await restorePlan(ctx, where, meta)]))[0] as never,
+      (await runPlan(restorePlan(ctx, where, meta))) as never,
     destroy: async ({ where, meta }: DeleteArgs<S, T>) =>
-      (await runPlans([await destroyPlan(ctx, where, meta)]))[0] as never
+      (await runPlan(destroyPlan(ctx, where, meta))) as never
   } as Model<S, T>
 }

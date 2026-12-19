@@ -1,7 +1,6 @@
 import type { SelectQueryBuilder } from "kysely"
 import { toSnakeCase, rowCodec } from "../../column"
-import { applyWhere } from "./where"
-import { SOFT_DELETE_COLUMN } from "../../schema"
+import { applyWhere, filterActive } from "./where"
 import type { ModelCtx } from "../../schema"
 
 // shortcut: internal runtime is loosely typed (`any`); shape correctness is
@@ -121,7 +120,7 @@ async function attachRelations(
   rels: Set<string>,
   selection: RelationSelection
 ): Promise<void> {
-  const { db, schema, table, softDelete } = ctx
+  const { db, schema, table } = ctx
   const { select, include, includeDeleted } = selection
   const relations = schema[table]?.relations
   if (!relations) return
@@ -157,7 +156,7 @@ async function attachRelations(
     qb = qb.where(physicalTo, "in", keys)
     if (childWhere) qb = applyWhere(qb, childWhere as never, childCtx)
     if (childOrderBy) qb = applyOrderBy(qb, childOrderBy)
-    if (softDelete && !includeDeleted) qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+    if (!includeDeleted) qb = filterActive(ctx, qb)
     const decode = rowCodec(childCtx.schema[rel.table].columns as Record<string, unknown>, childCtx.dialect).decode
     const children: RowRecord[] = (await qb.execute()).map((r) =>
       decode(r as Record<string, unknown>)
@@ -224,7 +223,7 @@ export async function loadRows(
   ctx: ModelCtx,
   options: LoadOptions
 ): Promise<RowRecord[]> {
-  const { db, softDelete } = ctx
+  const { db } = ctx
   const {
     select,
     include,
@@ -243,7 +242,7 @@ export async function loadRows(
   let qb: SelectQueryBuilder<any, any, unknown> = db.selectFrom(ctx.table)
   qb = cols ? qb.select(cols.map(toSnakeCase)) : qb.selectAll()
   qb = applyWhere(qb, where as never, ctx)
-  if (softDelete && !includeDeleted) qb = qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null)
+  if (!includeDeleted) qb = filterActive(ctx, qb)
   if (cursor) qb = applyCursor(qb, cursor, orderBy)
   if (orderBy) qb = applyOrderBy(qb, orderBy)
   if (distinct) qb = qb.distinct()

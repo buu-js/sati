@@ -1,8 +1,7 @@
 import { sql } from "kysely"
 import type { ExpressionBuilder } from "kysely"
-import { toSnakeCase, serializeValueForColumn } from "../../column"
-import { columnSqlType } from "../../column"
-import type { ModelCtx } from "../../schema"
+import { columnSqlType, isSqliteLike, serializeValueForColumn, toSnakeCase } from "../../column"
+import { SOFT_DELETE_COLUMN, type ModelCtx } from "../../schema"
 import type { WhereArg } from "../../types"
 
 const FILTER_OPS = new Set([
@@ -71,7 +70,7 @@ function applyOp(
   const zodType = ctx.schema[ctx.table]?.columns?.[column]
   const dialect = ctx.dialect
   const physical = toSnakeCase(column)
-  const sqliteLike = dialect === "sqlite" || dialect === "d1"
+  const sqliteLike = isSqliteLike(dialect)
   const serialize = (v: unknown): unknown =>
     sqliteLike && zodType ? serializeValueForColumn(zodType, v) : v
   // an array op serializes each element, not the array itself
@@ -264,4 +263,9 @@ export function applyWhere(
   }
   if (!where || Object.keys(where).length === 0) return qb
   return qb.where((eb: Eb) => whereExpr(eb, where as Record<string, unknown>, ctx))
+}
+
+/** Hides soft-deleted rows on reads and writes unless the table disabled soft delete. */
+export function filterActive(ctx: ModelCtx, qb: any): any {
+  return ctx.softDelete ? qb.where(toSnakeCase(SOFT_DELETE_COLUMN), "is", null) : qb
 }

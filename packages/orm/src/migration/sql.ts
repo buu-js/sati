@@ -129,6 +129,25 @@ function fkAction(onDelete?: ReferentialAction, onUpdate?: ReferentialAction): s
   return `${del}${upd}`
 }
 
+/** Postgres/SQLite implicit name for a FK constraint. */
+function fkConstraintName(table: string, column: string): string {
+  return `${table}_${column}_fkey`
+}
+
+/** The `foreign key ... references ...` clause shared by inline and ALTER forms. */
+function fkClause(fk: FkSnapshot): string {
+  return (
+    `foreign key (${quote(fk.column)}) references ` +
+    `${quote(fk.refTable)} (${quote(fk.refColumn)})${fkAction(fk.onDelete, fk.onUpdate)}`
+  )
+}
+
+/** A CHECK constraint clause: `check (expr)`, optionally named. */
+function checkClause(check: CheckSnapshot): string {
+  const expr = `check (${check.expr})`
+  return check.name ? `constraint ${quote(check.name)} ${expr}` : expr
+}
+
 function createIndex(table: string, idx: IndexSnapshot): string {
   const name = idx.name ?? indexName(table, idx.columns, idx.expression)
   const cols = idx.columns.map(toSnakeCase).map(quote)
@@ -144,11 +163,8 @@ function createIndex(table: string, idx: IndexSnapshot): string {
 // (cyclic FKs) as ALTER TABLE after every CREATE TABLE. SQLite accepts forward
 // references, so it inlines them all.
 function alterAddFk(fk: Fk): string {
-  const name = `${fk.table}_${fk.column}_fkey`
-  return (
-    `alter table ${quote(fk.table)} add constraint ${quote(name)} ` +
-    `foreign key (${quote(fk.column)}) references ${quote(fk.refTable)} (${quote(fk.refColumn)})${fkAction(fk.onDelete, fk.onUpdate)}`
-  )
+  const name = fkConstraintName(fk.table, fk.column)
+  return `alter table ${quote(fk.table)} add constraint ${quote(name)} ${fkClause(fk)}`
 }
 
 /**
@@ -410,12 +426,7 @@ function diffTable(
   }
   for (const check of next.checks) {
     if (!prev.checks.some((c) => same(c, check))) {
-      const expr = `check (${check.expr})`
-      out.push(
-        check.name
-          ? `alter table ${t} add constraint ${quote(check.name)} ${expr}`
-          : `alter table ${t} add ${expr}`
-      )
+      out.push(`alter table ${t} add ${checkClause(check)}`)
     }
   }
   for (const check of prev.checks) {
@@ -432,7 +443,7 @@ function diffTable(
   }
   for (const fk of prev.fks) {
     if (!next.fks.some((f) => same(f, fk))) {
-      out.push(`alter table ${t} drop constraint ${quote(`${table}_${fk.column}_fkey`)}`)
+      out.push(`alter table ${t} drop constraint ${quote(fkConstraintName(table, fk.column))}`)
     }
   }
 
@@ -449,13 +460,10 @@ function createTableFromSnapshot(table: string, snap: TableSnapshot, dialect: Sq
     lines.push(`primary key (${composite.map(quote).join(", ")})`)
   }
   for (const fk of snap.fks) {
-    lines.push(
-      `foreign key (${quote(fk.column)}) references ${quote(fk.refTable)} (${quote(fk.refColumn)})${fkAction(fk.onDelete, fk.onUpdate)}`
-    )
+    lines.push(fkClause(fk))
   }
   for (const check of snap.checks) {
-    const expr = `check (${check.expr})`
-    lines.push(check.name ? `constraint ${quote(check.name)} ${expr}` : expr)
+    lines.push(checkClause(check))
   }
   const out = [`create table ${quote(table)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n)`]
   for (const idx of snap.indexes) {

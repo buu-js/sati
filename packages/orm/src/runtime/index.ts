@@ -1,16 +1,9 @@
-import type { CompiledQuery, Compilable, Kysely } from "kysely"
+import type { Kysely } from "kysely"
 import { createModel, createUnit } from "./model"
 import { createZodSchema } from "./zod"
+import { isCompilable, isCompiled } from "./query"
 import type { InferDatabase, OrmSchema, SqlDialect, TableName } from "../schema"
 import type { BatchItem, D1Binding, OrmWithModels, Scope, WriteHooks } from "../types"
-
-function isCompilable(item: BatchItem): item is Compilable {
-  return typeof (item as Compilable).compile === "function"
-}
-
-function isCompiled(item: unknown): item is CompiledQuery {
-  return typeof item === "object" && item !== null && "sql" in item && "parameters" in item
-}
 
 export interface CreateOrmOptions<Scoped extends string = never> {
   /** SQL dialect the runtime targets; gates Postgres-only array operators. Defaults to "postgres". */
